@@ -18,10 +18,10 @@ import time
 import pytest
 
 import agent
-import score
 import server
 import shield
 import tools
+from fake_analysis import analysis_result
 from approval_support import SANDBOX_REPO, approve, authed_client, proposal, store_run
 
 
@@ -32,23 +32,12 @@ def defect(finding, text):
 # ---------------------------------------------------------------- F-05
 
 
-def analysis_result(run_id="run-f05"):
-    return {
-        "run_id": run_id,
-        "summary": "A small library.",
-        "license": "MIT",
-        "languages": {"Python": 100},
-        "score": score.compute_score({}, {}, False),
-        "shield": {"flagged": False, "count": 0, "findings": []},
-    }
-
-
 def no_write_token(repo):
     raise RuntimeError("GITHUB_CONTRIBUTION_TOKEN is not configured.")
 
 
 def test_analysis_works_without_a_write_token(client, gh, monkeypatch):
-    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result())
+    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result("run-f05"))
     monkeypatch.setattr(tools, "is_owned_repo", no_write_token)
 
     r = client.post("/analyze", json={"repo": "psf/requests"})
@@ -68,7 +57,7 @@ def test_analysis_works_without_a_write_token(client, gh, monkeypatch):
 
 
 def test_a_sandbox_analysis_does_not_need_the_write_token(client, monkeypatch):
-    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result())
+    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result("run-f05"))
     monkeypatch.setattr(tools, "is_owned_repo", no_write_token)
 
     r = client.post("/analyze", json={"repo": SANDBOX_REPO})

@@ -84,13 +84,13 @@ def agent_db(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clean_state():
-    """Every test starts and ends with no runs, actions or idempotency keys."""
+    """Every test starts and ends with no runs, actions, keys or rate-limit hits."""
     import server
 
-    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY):
+    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY, server.HITS):
         store.clear()
     yield
-    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY):
+    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY, server.HITS):
         store.clear()
 
 

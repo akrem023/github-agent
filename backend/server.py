@@ -23,13 +23,16 @@ import os
 import threading
 import uuid
 
+from collections import deque
 from datetime import date
+from time import monotonic
+from typing import Annotated
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request as UrlRequest, urlopen
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import tools
 from agent import RepositoryUnreadable, run_agent
@@ -117,6 +120,30 @@ app.add_middleware(
 )
 
 
+def rate_limit(request: Request):
+    """Refuse a request when its endpoint has been called too often."""
+
+    path = request.url.path
+    limit, window = RATE_LIMITS[path]
+    now = monotonic()
+
+    with HITS_LOCK:
+        hits = HITS.setdefault(path, deque())
+
+        while hits and now - hits[0] >= window:
+            hits.popleft()
+
+        if len(hits) >= limit:
+            wait = int(window - (now - hits[0])) + 1
+            raise HTTPException(
+                429,
+                "Too many requests. Try again in a moment.",
+                headers={"Retry-After": str(wait)},
+            )
+
+        hits.append(now)
+
+
 def require_token(x_repo_token: str | None = Header(default=None)):
     """Refuse any request that does not carry the shared secret."""
 
@@ -132,6 +159,33 @@ def require_token(x_repo_token: str | None = Header(default=None)):
 RUNS: dict[str, dict] = {}
 ACTIONS: dict[str, dict] = {}
 IDEMPOTENCY: dict[str, str] = {}
+
+# State lives in memory (see the audit), so keep it bounded: when a store is
+# full the oldest entry is dropped. A dropped run must be analyzed again.
+MAX_RUNS = 200
+MAX_ACTIONS = 1000
+
+
+def remember(store: dict, key: str, value: dict, limit: int) -> None:
+    """Store a value, dropping the oldest entries beyond the limit."""
+
+    store[key] = value
+
+    while len(store) > limit:
+        del store[next(iter(store))]
+
+
+# Requests allowed per endpoint in a sliding window of seconds. The limits are
+# per process, not per caller: this backend serves one person. /analyze is the
+# expensive one (up to 15 model calls each).
+RATE_LIMITS = {
+    "/analyze": (10, 60),
+    "/license-preview": (30, 60),
+    "/approve": (30, 60),
+    "/undo": (30, 60),
+}
+HITS: dict[str, deque] = {}
+HITS_LOCK = threading.Lock()
 
 # Approvals and undos run one at a time. Their endpoints are synchronous, so
 # FastAPI runs them in a thread pool; without this lock two identical requests
@@ -280,7 +334,7 @@ def fetch_license_template(license_key: str) -> dict:
 
     url = f"https://api.github.com/licenses/{license_key}"
 
-    request = Request(
+    request = UrlRequest(
         url,
         headers={
             "Accept": "application/vnd.github+json",
@@ -345,36 +399,41 @@ def prepare_license_content(
 # Request models
 # -------------------------------------------------------------
 
+# Field bounds are generous: they only stop absurd payloads from being parsed.
+# The endpoints keep their own, tighter rules (and their own error codes).
+
 class AnalyzeIn(BaseModel):
-    repo: str
+    repo: str = Field(max_length=200)
 
 
 class LicensePreviewIn(BaseModel):
-    run_id: str
-    proposal_id: str
-    license_key: str
-    copyright_holder: str
+    run_id: str = Field(max_length=64)
+    proposal_id: str = Field(max_length=32)
+    license_key: str = Field(max_length=50)
+    copyright_holder: str = Field(max_length=1000)
     year: int | None = None
 
 
 class ApproveIn(BaseModel):
-    run_id: str
-    proposal_id: str
-    diff_hash: str
+    run_id: str = Field(max_length=64)
+    proposal_id: str = Field(max_length=32)
+    diff_hash: str = Field(max_length=128)
 
     # Editable file content for PR proposals.
-    file_content: str | None = None
+    file_content: str | None = Field(default=None, max_length=100_000)
 
     # Editable repository metadata.
-    description: str | None = None
-    topics: list[str] | None = None
+    description: str | None = Field(default=None, max_length=1000)
+    topics: list[Annotated[str, Field(max_length=100)]] | None = Field(
+        default=None, max_length=50
+    )
 
     # Selected license.
-    license_key: str | None = None
+    license_key: str | None = Field(default=None, max_length=50)
 
 
 class UndoIn(BaseModel):
-    action_id: str
+    action_id: str = Field(max_length=64)
 
 
 # -------------------------------------------------------------
@@ -715,7 +774,7 @@ def shield_for_extension(shield: dict) -> dict:
 # ANALYZE
 # =============================================================
 
-@app.post("/analyze", dependencies=[Depends(require_token)])
+@app.post("/analyze", dependencies=[Depends(require_token), Depends(rate_limit)])
 def analyze(body: AnalyzeIn):
 
     try:
@@ -781,16 +840,21 @@ def analyze(body: AnalyzeIn):
 
     run_id = result["run_id"]
 
-    RUNS[run_id] = {
-        "repo": repo,
-        "proposals": {
-            proposal["id"]: proposal
-            for proposal in proposals
+    remember(
+        RUNS,
+        run_id,
+        {
+            "repo": repo,
+            "proposals": {
+                proposal["id"]: proposal
+                for proposal in proposals
+            },
+            "shield_flagged": shield_flagged,
+            "owned": owned,
+            "license_previews": {},
         },
-        "shield_flagged": shield_flagged,
-        "owned": owned,
-        "license_previews": {},
-    }
+        MAX_RUNS,
+    )
 
     return {
         "run_id": run_id,
@@ -813,7 +877,7 @@ def analyze(body: AnalyzeIn):
 # LICENSE PREVIEW
 # =============================================================
 
-@app.post("/license-preview", dependencies=[Depends(require_token)])
+@app.post("/license-preview", dependencies=[Depends(require_token), Depends(rate_limit)])
 def license_preview(body: LicensePreviewIn):
 
     run = RUNS.get(body.run_id)
@@ -925,7 +989,7 @@ def license_preview(body: LicensePreviewIn):
 # APPROVE
 # =============================================================
 
-@app.post("/approve", dependencies=[Depends(require_token)])
+@app.post("/approve", dependencies=[Depends(require_token), Depends(rate_limit)])
 def approve(body: ApproveIn):
     with WRITE_LOCK:
         return _approve(body)
@@ -1338,7 +1402,7 @@ def _approve(body: ApproveIn):
 
     action_id = uuid.uuid4().hex
 
-    ACTIONS[action_id] = {
+    action = {
         **result,
         "repo": repo,
         "proposal_id": body.proposal_id,
@@ -1352,11 +1416,13 @@ def _approve(body: ApproveIn):
         "undone": False,
     }
 
+    remember(ACTIONS, action_id, action, MAX_ACTIONS)
+
     IDEMPOTENCY[key] = action_id
 
     return action_response(
         action_id,
-        ACTIONS[action_id],
+        action,
         False,
     )
 
@@ -1365,7 +1431,7 @@ def _approve(body: ApproveIn):
 # UNDO
 # =============================================================
 
-@app.post("/undo", dependencies=[Depends(require_token)])
+@app.post("/undo", dependencies=[Depends(require_token), Depends(rate_limit)])
 def undo(body: UndoIn):
     with WRITE_LOCK:
         return _undo(body)
