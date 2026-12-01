@@ -134,6 +134,10 @@ def _check_repo_name(repo: str) -> str:
     ):
         raise ValueError("repo must look like owner/name")
 
+    # "." and ".." match the pattern above but are path segments, not names.
+    if any(part in {".", ".."} for part in repo.split("/")):
+        raise ValueError("repo must look like owner/name")
+
     return repo
 
 

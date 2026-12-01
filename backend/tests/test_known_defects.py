@@ -152,7 +152,6 @@ def test_a_non_ascii_diff_hash_is_a_clean_rejection(gh):
 # ---------------------------------------------------------------- F-19
 
 
-@defect("F-19", "'.' and '..' segments pass the repository name check")
 @pytest.mark.parametrize("name", ["../user", "./x", "owner/..", "owner/."])
 def test_dot_segments_are_not_repository_names(name):
     with pytest.raises(ValueError):
