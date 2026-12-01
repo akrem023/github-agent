@@ -6,7 +6,13 @@ import sqlite3
 import time
 import uuid
 
-from openai import BadRequestError, OpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    BadRequestError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
 import shield
 import tools
@@ -19,6 +25,8 @@ MODEL = os.environ.get("REPO_MODEL", "openai/gpt-oss-20b")
 MAX_STEPS = 10
 MAX_CALLS = 15
 MAX_RETRIES = 2
+LLM_TIMEOUT = 30  # seconds for one HTTP request to the LLM
+BACKOFF_SECONDS = 5  # pause before a retry grows by this much per attempt
 DB_PATH = "logs.db"
 
 if not os.environ.get("GROQ_API_KEY"):
@@ -26,9 +34,13 @@ if not os.environ.get("GROQ_API_KEY"):
         "GROQ_API_KEY is not set. Copy backend/.env.example to backend/.env and fill it in."
     )
 
+# The SDK's own defaults are a 600 s timeout and 2 hidden retries, which would
+# stack with the retry loop in Run.llm below. All retrying happens there.
 client = OpenAI(
     api_key=os.environ["GROQ_API_KEY"],
-    base_url="https://api.groq.com/openai/v1"
+    base_url="https://api.groq.com/openai/v1",
+    timeout=LLM_TIMEOUT,
+    max_retries=0
 )
 
 
@@ -281,6 +293,7 @@ class Run:
             kwargs["reasoning_effort"] = "low"
 
         last_error = None
+        rejected = 0
 
         for attempt in range(MAX_RETRIES + 1):
 
@@ -296,8 +309,13 @@ class Run:
                     **kwargs
                 )
 
-            except RateLimitError as e:
+            except (
+                RateLimitError,
+                APIConnectionError,  # includes APITimeoutError
+                InternalServerError
+            ) as e:
 
+                # Transient: wait and try again, but not after the last attempt.
                 last_error = e
 
                 log(
@@ -309,12 +327,17 @@ class Run:
                     int((time.time() - t0) * 1000)
                 )
 
-                time.sleep(5 * (attempt + 1))
+                if attempt < MAX_RETRIES:
+                    time.sleep(BACKOFF_SECONDS * (attempt + 1))
+
                 continue
 
             except BadRequestError as e:
 
+                # The same request at temperature 0 rarely fares better, so
+                # allow a single retry and no waiting.
                 last_error = e
+                rejected += 1
 
                 log(
                     self.id,
@@ -324,6 +347,9 @@ class Run:
                     str(e)[:500],
                     int((time.time() - t0) * 1000)
                 )
+
+                if rejected > 1:
+                    break
 
                 continue
 
