@@ -168,8 +168,10 @@ def _validate_pr(
 
 
 def _decode(content_file) -> str:
+    # utf-8-sig drops a leading byte order mark (common in files edited on
+    # Windows) and behaves like utf-8 otherwise.
     return base64.b64decode(content_file.content).decode(
-        "utf-8",
+        "utf-8-sig",
         errors="replace",
     )
 

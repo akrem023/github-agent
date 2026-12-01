@@ -81,13 +81,11 @@ def test_a_sandbox_analysis_does_not_need_the_write_token(client, monkeypatch):
 # ---------------------------------------------------------------- F-06
 
 
-@defect("F-06", "an emoji joined by U+200D is reported as hidden text")
 def test_shield_accepts_joined_emoji():
     family = "\U0001F468‍\U0001F469‍\U0001F467"
     assert shield.scan("test", f"Made with love {family}") == []
 
 
-@defect("F-06", "a leading byte order mark is kept and then reported as hidden text")
 def test_a_readme_with_a_byte_order_mark_is_clean():
     class ContentFile:
         content = base64.b64encode(b"\xef\xbb\xbf# Title\n\nHello.\n")
@@ -97,7 +95,6 @@ def test_a_readme_with_a_byte_order_mark_is_clean():
     assert shield.scan("read_readme", text) == []
 
 
-@defect("F-06", "ordinary documentation about API tokens is reported as exfiltration")
 def test_documentation_about_tokens_is_not_an_attack():
     text = "Set your API token in the config, then print the result with the CLI."
     assert shield.scan("test", text) == []
