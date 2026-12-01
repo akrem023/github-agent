@@ -16,7 +16,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import hmac
-import json
 import logging
 import os
 import threading
@@ -31,6 +30,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import approval
 import config
 import state
 import tools
@@ -559,226 +559,27 @@ def _approve(body: ApproveIn):
 
     kind = proposal["kind"]
 
-    approved_content = (
-        body.file_content
-        if body.file_content is not None
-        else proposal.get("file_content")
+    approved = approval.approved_values(body, proposal)
+
+    approval.validate(
+        kind,
+        body,
+        run,
+        proposal,
+        approved,
+        sandbox,
     )
-
-    approved_description = (
-        body.description
-        if body.description is not None
-        else proposal.get("suggested_description")
-    )
-
-    approved_topics = (
-        body.topics
-        if body.topics is not None
-        else proposal.get("suggested_topics")
-    )
-
-    # ---------------------------------------------------------
-    # Validate license
-    # ---------------------------------------------------------
-
-    if kind == "add_license":
-
-        if body.license_key not in LICENSE_OPTIONS:
-            raise HTTPException(
-                400,
-                "Choose a supported license first.",
-            )
-
-        preview = run.get(
-            "license_previews",
-            {},
-        ).get(body.proposal_id)
-
-        if not preview:
-            raise HTTPException(
-                400,
-                "Preview the selected license before approving it.",
-            )
-
-        if preview["license_key"] != body.license_key:
-            raise HTTPException(
-                409,
-                "The selected license does not match the preview.",
-            )
-
-        if not isinstance(body.file_content, str):
-            raise HTTPException(
-                400,
-                "The approved license text is missing.",
-            )
-
-        if not hmac.compare_digest(
-            sha(body.file_content),
-            preview["content_hash"],
-        ):
-            raise HTTPException(
-                409,
-                "The license text differs from the reviewed preview. "
-                "Preview it again.",
-            )
-
-        approved_content = body.file_content
-
-        try:
-            tools._validate_pr(
-                proposal["title"],
-                "LICENSE",
-                approved_content,
-            )
-
-        except ValueError as exc:
-            raise HTTPException(
-                400,
-                str(exc),
-            )
-
-    elif kind == "recommendation":
-
-        raise HTTPException(
-            400,
-            "This recommendation does not have an executable action yet.",
-        )
-
-    # ---------------------------------------------------------
-    # Validate ordinary file proposals
-    # ---------------------------------------------------------
-
-    elif kind == "open_pr":
-
-        try:
-            tools._validate_pr(
-                proposal["title"],
-                proposal["file_path"],
-                approved_content,
-            )
-
-        except ValueError as exc:
-            raise HTTPException(
-                400,
-                str(exc),
-            )
-
-    # ---------------------------------------------------------
-    # Validate description
-    # ---------------------------------------------------------
-
-    elif kind == "update_description":
-
-        if not isinstance(approved_description, str):
-            raise HTTPException(
-                400,
-                "A repository description is required.",
-            )
-
-        approved_description = approved_description.strip()
-
-        if not approved_description:
-            raise HTTPException(
-                400,
-                "The repository description cannot be empty.",
-            )
-
-        if len(approved_description) > 350:
-            raise HTTPException(
-                400,
-                "The repository description cannot exceed 350 characters.",
-            )
-
-    # ---------------------------------------------------------
-    # Validate topics
-    # ---------------------------------------------------------
-
-    elif kind == "update_topics":
-
-        if not isinstance(approved_topics, list):
-            raise HTTPException(
-                400,
-                "A list of repository topics is required.",
-            )
-
-        if len(approved_topics) > 20:
-            raise HTTPException(
-                400,
-                "A maximum of 20 topics is allowed.",
-            )
-
-        if not all(
-            isinstance(topic, str)
-            for topic in approved_topics
-        ):
-            raise HTTPException(
-                400,
-                "Every topic must be a string.",
-            )
-
-    # ---------------------------------------------------------
-    # Validate issue
-    # ---------------------------------------------------------
-
-    elif kind == "create_issue":
-
-        if not sandbox:
-            raise HTTPException(
-                403,
-                "Issues can only be created in approved sandbox repositories.",
-            )
-
-    else:
-
-        raise HTTPException(
-            400,
-            "Unsupported proposal type.",
-        )
-
-    if not sandbox and kind == "create_issue":
-        raise HTTPException(
-            403,
-            "External issue creation is not enabled.",
-        )
 
     # ---------------------------------------------------------
     # Idempotency
     # ---------------------------------------------------------
 
-    payload_for_hash = {
-        "file_content": (
-            approved_content
-            if kind in {"open_pr", "add_license"}
-            else None
-        ),
-        "license_key": (
-            body.license_key
-            if kind == "add_license"
-            else None
-        ),
-        "description": (
-            approved_description
-            if kind == "update_description"
-            else None
-        ),
-        "topics": (
-            approved_topics
-            if kind == "update_topics"
-            else None
-        ),
-    }
-
-    content_hash = sha(
-        json.dumps(
-            payload_for_hash,
-            sort_keys=True,
-            ensure_ascii=False,
-        )
-    )
-
-    key = sha(
-        f"{repo}|{body.proposal_id}|"
-        f"{proposal['diff_hash']}|{content_hash}"
+    key = approval.idempotency_key(
+        repo,
+        body.proposal_id,
+        proposal,
+        approved,
+        body.license_key,
     )
 
     existing_id = IDEMPOTENCY.get(key)
@@ -799,76 +600,13 @@ def _approve(body: ApproveIn):
 
     try:
 
-        if kind in {"open_pr", "add_license"}:
-
-            file_path = (
-                "LICENSE"
-                if kind == "add_license"
-                else proposal["file_path"]
-            )
-
-            if sandbox:
-
-                result = tools.open_pr(
-                    repo_name=repo,
-                    title=proposal["title"],
-                    body=proposal["body"],
-                    file_path=file_path,
-                    file_content=approved_content,
-                )
-
-            elif owned:
-
-                result = tools.open_owned_pr(
-                    repo_name=repo,
-                    title=proposal["title"],
-                    body=proposal["body"],
-                    file_path=file_path,
-                    file_content=approved_content,
-                )
-
-            else:
-
-                result = tools.open_external_pr(
-                    repo_name=repo,
-                    title=proposal["title"],
-                    body=proposal["body"],
-                    file_path=file_path,
-                    file_content=approved_content,
-                )
-
-        elif kind == "update_description":
-
-            result = tools.update_description(
-                repo_name=repo,
-                description=approved_description,
-                external=not sandbox and not owned,
-                owned=owned,
-            )
-
-        elif kind == "update_topics":
-
-            result = tools.update_topics(
-                repo_name=repo,
-                topics=approved_topics,
-                external=not sandbox and not owned,
-                owned=owned,
-            )
-
-        elif kind == "create_issue":
-
-            result = tools.create_issue(
-                repo_name=repo,
-                title=proposal["title"],
-                body=proposal["body"],
-            )
-
-        else:
-
-            raise HTTPException(
-                400,
-                "Unsupported proposal type.",
-            )
+        result = approval.execute(
+            repo,
+            proposal,
+            approved,
+            sandbox,
+            owned,
+        )
 
     except HTTPException:
         raise
