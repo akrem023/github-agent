@@ -1,4 +1,21 @@
-
+# Environment files (keep the documented example)
 .env
-backend/.env
+.env.*
 *.env
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Runtime data
+*.db
+
+# Node
+node_modules/
+
+# Editors
+.vscode/
+.idea/
