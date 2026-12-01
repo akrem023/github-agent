@@ -9,6 +9,7 @@ from github import Auth, Github, GithubException
 
 
 MAX_README_CHARS = 6000
+MAX_READ_BYTES = 5_000_000  # larger files are reported as unreadable
 MAX_DEPS_CHARS = 3000
 MAX_PR_FILE_CHARS = 50000
 MAX_ISSUE_BODY_CHARS = 65000
@@ -171,10 +172,34 @@ def _validate_pr(
         raise ValueError("File content is too large.")
 
 
-def _decode(content_file) -> str:
+def _decode(content_file, repo=None) -> str:
+    """Return the text of a file from the GitHub contents API.
+
+    For files above 1 MB the API sends no inline content: the encoding is
+    "none" and the content is empty. Those files are fetched as a git blob
+    through `repo` instead, so they are not mistaken for empty files.
+    """
+
+    if getattr(content_file, "encoding", "base64") == "base64":
+        data = content_file.content
+
+    else:
+        if repo is None or not getattr(content_file, "sha", None):
+            raise ValueError("The file has no inline content and cannot be fetched.")
+
+        if (getattr(content_file, "size", 0) or 0) > MAX_READ_BYTES:
+            raise ValueError("The file is too large to read.")
+
+        blob = repo.get_git_blob(content_file.sha)
+
+        if blob.encoding != "base64":
+            raise ValueError("The file could not be read.")
+
+        data = blob.content
+
     # utf-8-sig drops a leading byte order mark (common in files edited on
     # Windows) and behaves like utf-8 otherwise.
-    return base64.b64decode(content_file.content).decode(
+    return base64.b64decode(data).decode(
         "utf-8-sig",
         errors="replace",
     )
@@ -263,7 +288,7 @@ def read_readme(repo: str) -> dict:
     r = gh().get_repo(_check_repo_name(repo))
 
     try:
-        text = _decode(r.get_readme())
+        text = _decode(r.get_readme(), r)
 
     except GithubException as e:
         if e.status == 404:
@@ -304,7 +329,7 @@ def read_dependencies(repo: str) -> dict:
     files = []
 
     for name in found:
-        content = _decode(r.get_contents(name))
+        content = _decode(r.get_contents(name), r)
 
         files.append({
             "name": name,
