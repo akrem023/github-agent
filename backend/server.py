@@ -697,92 +697,14 @@ def _undo(body: UndoIn):
         }
 
     repo = action["repo"]
-    kind = action.get("kind")
     proposal_kind = action.get("proposal_kind")
 
     try:
 
-        # -----------------------------------------------------
-        # Undo repository metadata
-        # -----------------------------------------------------
-
-        if proposal_kind in {
-            "update_description",
-            "update_topics",
-        }:
-
-            if (
-                not is_allowed_repo(repo)
-                and not action.get("external")
-                and not action.get("owned")
-            ):
-                raise HTTPException(
-                    403,
-                    "This repository is not allowlisted or owned by the authenticated account.",
-                )
-
-            previous_description = None
-            previous_topics = None
-
-            if proposal_kind == "update_description":
-
-                previous_description = action.get("previous")
-
-                if previous_description is None:
-                    previous_description = ""
-
-            elif proposal_kind == "update_topics":
-
-                previous_topics = action.get("previous", [])
-
-            result = tools.restore_metadata(
-                repo_name=repo,
-                external=action.get("external", False),
-                description=previous_description,
-                topics=previous_topics,
-                owned=action.get("owned", False),
-            )
-
-        # -----------------------------------------------------
-        # Undo external PR
-        # -----------------------------------------------------
-
-        elif action.get("external"):
-
-            result = tools.undo_external_action(
-                repo_name=repo,
-                number=action["number"],
-                branch=action["branch"],
-                head_repo=action["head_repo"],
-            )
-
-        elif action.get("owned"):
-
-            result = tools.undo_owned_action(
-                repo_name=repo,
-                number=action["number"],
-                branch=action["branch"],
-                head_repo=action["head_repo"],
-            )
-
-        # -----------------------------------------------------
-        # Undo sandbox PR or issue
-        # -----------------------------------------------------
-
-        else:
-
-            if not is_allowed_repo(repo):
-                raise HTTPException(
-                    403,
-                    "This repository is not allowlisted.",
-                )
-
-            result = tools.undo_action(
-                repo_name=repo,
-                kind=kind,
-                number=action["number"],
-                branch=action.get("branch"),
-            )
+        result = approval.undo_on_github(
+            action,
+            is_allowed_repo(repo),
+        )
 
     except HTTPException:
         raise

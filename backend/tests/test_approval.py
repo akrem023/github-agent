@@ -191,3 +191,73 @@ def test_the_write_functions_are_looked_up_when_called(monkeypatch):
     approval.execute(SANDBOX_REPO, proposal("create_issue"), approval.Approved(), True, False)
 
     assert len(seen) == 1
+
+
+# ------------------------------------------------------------------ undo
+
+
+def stored(proposal_kind, **fields):
+    action = {"repo": SANDBOX_REPO, "kind": "open_pr", "proposal_kind": proposal_kind,
+              "number": 7, "branch": "repo-agent/b7", "head_repo": SANDBOX_REPO}
+    action.update(fields)
+    return action
+
+
+def test_a_description_that_was_empty_is_restored_as_empty_text(gh):
+    action = stored("update_description", kind="update_description", previous=None)
+
+    approval.undo_on_github(action, True)
+
+    call = gh.last("restore_metadata")
+    assert call["description"] == ""
+    assert call["topics"] is None
+
+
+def test_topics_that_were_never_recorded_are_restored_as_an_empty_list(gh):
+    action = stored("update_topics", kind="update_topics")
+
+    approval.undo_on_github(action, True)
+
+    call = gh.last("restore_metadata")
+    assert call["topics"] == []
+    assert call["description"] is None
+
+
+def test_a_metadata_change_is_not_undone_on_a_repository_that_is_neither_sandbox_nor_owned(gh):
+    action = stored("update_description", kind="update_description", previous="old",
+                    repo=EXTERNAL_REPO)
+
+    with pytest.raises(HTTPException) as refused:
+        approval.undo_on_github(action, False)
+
+    assert refused.value.status_code == 403
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize("flag", ["external", "owned"])
+def test_a_metadata_change_on_an_external_or_owned_repository_is_undone(gh, flag):
+    action = stored("update_description", kind="update_description", previous="old",
+                    repo=EXTERNAL_REPO, **{flag: True})
+
+    approval.undo_on_github(action, False)
+
+    call = gh.last("restore_metadata")
+    assert call["description"] == "old"
+    assert call[flag] is True
+
+
+def test_a_sandbox_pull_request_is_undone_with_its_kind_and_branch(gh):
+    approval.undo_on_github(stored("open_pr"), True)
+
+    call = gh.last("undo_action")
+    assert call["kind"] == "open_pr"
+    assert call["number"] == 7
+    assert call["branch"] == "repo-agent/b7"
+
+
+def test_an_action_on_a_repository_outside_the_sandbox_is_not_undone_as_a_sandbox_action(gh):
+    with pytest.raises(HTTPException) as refused:
+        approval.undo_on_github(stored("open_pr", repo=EXTERNAL_REPO), False)
+
+    assert refused.value.status_code == 403
+    assert gh.calls == []

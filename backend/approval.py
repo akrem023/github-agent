@@ -1,5 +1,5 @@
 """
-What /approve does for each kind of proposal.
+What /approve and /undo do for each kind of proposal.
 
 server.py runs the checks that are the same for every proposal (the run
 exists, the account still owns the repository, Shield is quiet, the diff
@@ -8,6 +8,10 @@ lives here as one validator and one executor per kind:
 
     validate(...)  -> raises HTTPException when the approval is not acceptable
     execute(...)   -> performs the one GitHub operation and returns its result
+
+Undoing an action is the same idea in reverse: undo_on_github() picks the
+right undo for how the action was made (metadata, external or owned pull
+request, sandbox pull request or issue).
 
 Nothing in this module reads or writes the stores; server.py does that.
 """
@@ -338,4 +342,84 @@ def execute(repo, proposal, approved, sandbox, owned) -> dict:
         approved,
         sandbox,
         owned,
+    )
+
+
+# -------------------------------------------------------------
+# Undo
+# -------------------------------------------------------------
+
+def undo_on_github(action: dict, sandbox: bool) -> dict:
+    """Reverse a stored action on GitHub and return the result.
+
+    `sandbox` says whether the action's repository is an allowlisted sandbox
+    repository. Raises HTTPException(403) when the action may not be undone.
+    """
+
+    repo = action["repo"]
+    proposal_kind = action.get("proposal_kind")
+
+    if proposal_kind in {"update_description", "update_topics"}:
+
+        if (
+            not sandbox
+            and not action.get("external")
+            and not action.get("owned")
+        ):
+            raise HTTPException(
+                403,
+                "This repository is not allowlisted or owned by the authenticated account.",
+            )
+
+        previous_description = None
+        previous_topics = None
+
+        if proposal_kind == "update_description":
+
+            previous_description = action.get("previous")
+
+            if previous_description is None:
+                previous_description = ""
+
+        else:
+
+            previous_topics = action.get("previous", [])
+
+        return tools.restore_metadata(
+            repo_name=repo,
+            external=action.get("external", False),
+            description=previous_description,
+            topics=previous_topics,
+            owned=action.get("owned", False),
+        )
+
+    if action.get("external"):
+
+        return tools.undo_external_action(
+            repo_name=repo,
+            number=action["number"],
+            branch=action["branch"],
+            head_repo=action["head_repo"],
+        )
+
+    if action.get("owned"):
+
+        return tools.undo_owned_action(
+            repo_name=repo,
+            number=action["number"],
+            branch=action["branch"],
+            head_repo=action["head_repo"],
+        )
+
+    if not sandbox:
+        raise HTTPException(
+            403,
+            "This repository is not allowlisted.",
+        )
+
+    return tools.undo_action(
+        repo_name=repo,
+        kind=action.get("kind"),
+        number=action["number"],
+        branch=action.get("branch"),
     )
