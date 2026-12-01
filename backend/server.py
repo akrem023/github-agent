@@ -220,6 +220,7 @@ def action_response(
         "url": result.get("url"),
         "number": result.get("number"),
         "external": result.get("external", False),
+        "owned": result.get("owned", False),
         "fork": result.get("fork"),
         "repo": result.get("repo"),
         "note": result.get("note"),
@@ -712,6 +713,18 @@ def analyze(body: AnalyzeIn):
     can_write = not shield_flagged
     sandbox = is_allowed_repo(repo)
 
+    # Classify repositories using the identity of the contribution token.
+    # Sandbox repositories keep their dedicated workflow.
+    try:
+        owned = False if sandbox else tools.is_owned_repo(repo)
+    except Exception as exc:
+        raise HTTPException(
+            503,
+            "Could not verify the authenticated GitHub account. "
+            "Check GITHUB_CONTRIBUTION_TOKEN before analyzing repositories "
+            f"for write operations. ({type(exc).__name__})",
+        )
+
     proposals = build_proposals(
         repo,
         result["score"]["checks"],
@@ -727,13 +740,15 @@ def analyze(body: AnalyzeIn):
             for proposal in proposals
         },
         "shield_flagged": shield_flagged,
+        "owned": owned,
         "license_previews": {},
     }
 
     return {
         "run_id": run_id,
         "repo": repo,
-        "external": not sandbox,
+        "external": not sandbox and not owned,
+        "owned": owned,
         "can_write": can_write,
         "writes_blocked": shield_flagged,
         "summary": result.get("summary"),
@@ -869,6 +884,26 @@ def approve(body: ApproveIn):
 
     repo = run["repo"]
     sandbox = is_allowed_repo(repo)
+    owned = bool(run.get("owned", False))
+
+    # Re-check the authenticated account before any write. This prevents
+    # a run analyzed under one GitHub identity from being approved under another.
+    if not sandbox:
+        try:
+            currently_owned = tools.is_owned_repo(repo)
+        except Exception as exc:
+            raise HTTPException(
+                503,
+                "Could not verify the authenticated GitHub account before approval. "
+                f"({type(exc).__name__})",
+            )
+
+        if currently_owned != owned:
+            raise HTTPException(
+                409,
+                "The repository ownership classification changed. "
+                "Analyze the repository again before approving.",
+            )
 
     # Never permit writes when Shield detects prompt injection.
     if run["shield_flagged"]:
@@ -1158,6 +1193,16 @@ def approve(body: ApproveIn):
                     file_content=approved_content,
                 )
 
+            elif owned:
+
+                result = tools.open_owned_pr(
+                    repo_name=repo,
+                    title=proposal["title"],
+                    body=proposal["body"],
+                    file_path=file_path,
+                    file_content=approved_content,
+                )
+
             else:
 
                 result = tools.open_external_pr(
@@ -1173,7 +1218,8 @@ def approve(body: ApproveIn):
             result = tools.update_description(
                 repo_name=repo,
                 description=approved_description,
-                external=not sandbox,
+                external=not sandbox and not owned,
+                owned=owned,
             )
 
         elif kind == "update_topics":
@@ -1181,7 +1227,8 @@ def approve(body: ApproveIn):
             result = tools.update_topics(
                 repo_name=repo,
                 topics=approved_topics,
-                external=not sandbox,
+                external=not sandbox and not owned,
+                owned=owned,
             )
 
         elif kind == "create_issue":
@@ -1225,6 +1272,7 @@ def approve(body: ApproveIn):
         "repo": repo,
         "proposal_id": body.proposal_id,
         "proposal_kind": kind,
+        "owned": owned,
         "license_key": (
             body.license_key
             if kind == "add_license"
@@ -1278,10 +1326,14 @@ def undo(body: UndoIn):
             "update_topics",
         }:
 
-            if not is_allowed_repo(repo) and not action.get("external"):
+            if (
+                not is_allowed_repo(repo)
+                and not action.get("external")
+                and not action.get("owned")
+            ):
                 raise HTTPException(
                     403,
-                    "This repository is not allowlisted.",
+                    "This repository is not allowlisted or owned by the authenticated account.",
                 )
 
             if not hasattr(tools, "restore_metadata"):
@@ -1309,6 +1361,7 @@ def undo(body: UndoIn):
                 external=action.get("external", False),
                 description=previous_description,
                 topics=previous_topics,
+                owned=action.get("owned", False),
             )
 
         # -----------------------------------------------------
@@ -1318,6 +1371,15 @@ def undo(body: UndoIn):
         elif action.get("external"):
 
             result = tools.undo_external_action(
+                repo_name=repo,
+                number=action["number"],
+                branch=action["branch"],
+                head_repo=action["head_repo"],
+            )
+
+        elif action.get("owned"):
+
+            result = tools.undo_owned_action(
                 repo_name=repo,
                 number=action["number"],
                 branch=action["branch"],

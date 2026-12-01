@@ -88,6 +88,36 @@ def contribution_gh() -> Github:
     return _contribution_gh
 
 
+def authenticated_login() -> str:
+    """Return the login associated with the contribution/write token."""
+    login = contribution_gh().get_user().login
+    if not isinstance(login, str) or not login.strip():
+        raise RuntimeError("Could not identify the authenticated GitHub account.")
+    return login
+
+
+def is_owned_repo(repo_name: str) -> bool:
+    """Whether repo_name belongs to the authenticated contribution account."""
+    repo_name = _check_repo_name(repo_name)
+    owner = repo_name.split("/", 1)[0]
+    return owner.casefold() == authenticated_login().casefold()
+
+
+def _get_owned_repo(repo_name: str):
+    """Load a repository only if it belongs to the authenticated account."""
+    repo_name = _check_repo_name(repo_name)
+    client = contribution_gh()
+    login = client.get_user().login
+    repo = client.get_repo(repo_name)
+
+    if repo.owner.login.casefold() != login.casefold():
+        raise ValueError(
+            f"{repo_name} is not owned by the authenticated GitHub account."
+        )
+
+    return repo
+
+
 # --------------------------------------------------
 # Validation and helpers
 # --------------------------------------------------
@@ -347,6 +377,66 @@ def open_pr(
 
 
 # --------------------------------------------------
+# Authenticated user's own repository workflow
+# --------------------------------------------------
+
+def open_owned_pr(
+    repo_name: str,
+    title: str,
+    body: str,
+    file_path: str,
+    file_content: str,
+) -> dict:
+    """
+    Create a branch and pull request inside the authenticated user's
+    own repository. No fork is created for an owned repository.
+    """
+    repo_name = _check_repo_name(repo_name)
+    _validate_pr(title, file_path, file_content)
+
+    repo = _get_owned_repo(repo_name)
+    base_branch = repo.default_branch
+    branch = f"repo-agent/{uuid.uuid4().hex[:10]}"
+
+    base_ref = repo.get_git_ref(f"heads/{base_branch}")
+    repo.create_git_ref(
+        ref=f"refs/heads/{branch}",
+        sha=base_ref.object.sha,
+    )
+
+    try:
+        _write_file(
+            repo,
+            branch,
+            title,
+            file_path,
+            file_content,
+        )
+
+        pull = repo.create_pull(
+            title=title,
+            body=body,
+            head=branch,
+            base=base_branch,
+        )
+
+        return {
+            "kind": "open_pr",
+            "number": pull.number,
+            "url": pull.html_url,
+            "branch": branch,
+            "repo": repo_name,
+            "head_repo": repo.full_name,
+            "external": False,
+            "owned": True,
+        }
+
+    except Exception:
+        _delete_branch(repo, branch)
+        raise
+
+
+# --------------------------------------------------
 # External fork workflow
 # --------------------------------------------------
 
@@ -363,8 +453,14 @@ def get_or_create_fork(upstream_name: str):
     login = user.login
 
     upstream = client.get_repo(upstream_name)
-    fork_name = f"{login}/{upstream.name}"
 
+    if upstream.owner.login.casefold() == login.casefold():
+        raise ValueError(
+            f"{upstream_name} belongs to your authenticated account. "
+            "Use the owned-repository workflow instead of creating a fork."
+        )
+
+    fork_name = f"{login}/{upstream.name}"
     created = False
 
     try:
@@ -435,6 +531,12 @@ def open_external_pr(
     client = contribution_gh()
 
     upstream = client.get_repo(repo_name)
+
+    if upstream.owner.login.casefold() == client.get_user().login.casefold():
+        raise ValueError(
+            f"{repo_name} is owned by your account. "
+            "Use open_owned_pr() instead of the external fork workflow."
+        )
 
     fork, fork_created = get_or_create_fork(repo_name)
 
@@ -585,6 +687,46 @@ def undo_action(
 
 
 # --------------------------------------------------
+# Undo owned-repository PR actions
+# --------------------------------------------------
+
+def undo_owned_action(
+    repo_name: str,
+    number: int,
+    branch: str,
+    head_repo: str,
+) -> dict:
+    """Close an R.E.P.O. pull request and delete its branch in the user's repo."""
+    repo_name = _check_repo_name(repo_name)
+    head_repo = _check_repo_name(head_repo)
+
+    if not branch or not branch.startswith("repo-agent/"):
+        raise ValueError("Invalid R.E.P.O. branch.")
+
+    repo = _get_owned_repo(repo_name)
+
+    if head_repo.casefold() != repo.full_name.casefold():
+        raise ValueError("The recorded PR head repository does not match the owned repository.")
+
+    pull = repo.get_pull(number)
+
+    if (
+        not pull.head.repo
+        or pull.head.repo.full_name.casefold() != repo.full_name.casefold()
+        or pull.head.ref != branch
+    ):
+        raise ValueError("Pull request does not match the recorded owned-repository action.")
+
+    pull.edit(state="closed")
+    _delete_branch(repo, branch)
+
+    return {
+        "status": "ok",
+        "note": "Owned-repository pull request closed and branch deleted.",
+    }
+
+
+# --------------------------------------------------
 # Undo external PR actions
 # --------------------------------------------------
 
@@ -654,6 +796,7 @@ def update_description(
     repo_name: str,
     description: str,
     external: bool = False,
+    owned: bool = False,
 ) -> dict:
     """
     Update repository description.
@@ -673,9 +816,14 @@ def update_description(
     if len(description) > 350:
         raise ValueError("Description cannot exceed 350 characters.")
 
+    if external and owned:
+        raise ValueError("A repository cannot be both external and owned.")
+
     if external:
         fork, _ = get_or_create_fork(repo_name)
         repo = fork
+    elif owned:
+        repo = _get_owned_repo(repo_name)
     else:
         repo = sandbox_gh().get_repo(repo_name)
 
@@ -687,12 +835,17 @@ def update_description(
         "kind": "update_description",
         "repo": repo.full_name,
         "external": external,
+        "owned": owned,
         "previous": previous,
         "updated": description,
         "note": (
             "Only your fork's description was updated."
             if external
-            else "Sandbox repository description updated."
+            else (
+                "Your own repository's description was updated."
+                if owned
+                else "Sandbox repository description updated."
+            )
         ),
     }
 
@@ -701,6 +854,7 @@ def update_topics(
     repo_name: str,
     topics: list,
     external: bool = False,
+    owned: bool = False,
 ) -> dict:
     """
     Update repository topics.
@@ -732,9 +886,14 @@ def update_topics(
         if topic not in clean_topics:
             clean_topics.append(topic)
 
+    if external and owned:
+        raise ValueError("A repository cannot be both external and owned.")
+
     if external:
         fork, _ = get_or_create_fork(repo_name)
         repo = fork
+    elif owned:
+        repo = _get_owned_repo(repo_name)
     else:
         repo = sandbox_gh().get_repo(repo_name)
 
@@ -746,12 +905,17 @@ def update_topics(
         "kind": "update_topics",
         "repo": repo.full_name,
         "external": external,
+        "owned": owned,
         "previous": previous,
         "updated": clean_topics,
         "note": (
             "Only your fork's topics were updated."
             if external
-            else "Sandbox repository topics updated."
+            else (
+                "Your own repository's topics were updated."
+                if owned
+                else "Sandbox repository topics updated."
+            )
         ),
     }
 
@@ -973,6 +1137,7 @@ def restore_metadata(
     external: bool,
     description: str | None = None,
     topics: list[str] | None = None,
+    owned: bool = False,
 ) -> dict:
     """
     Restore previous metadata.
@@ -982,8 +1147,13 @@ def restore_metadata(
 
     repo_name = _check_repo_name(repo_name)
 
+    if external and owned:
+        raise ValueError("A repository cannot be both external and owned.")
+
     if external:
         repo, _ = get_or_create_fork(repo_name)
+    elif owned:
+        repo = _get_owned_repo(repo_name)
     else:
         repo = sandbox_gh().get_repo(repo_name)
 
