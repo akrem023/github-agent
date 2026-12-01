@@ -1,14 +1,9 @@
-"""Confirmed defects from the audit, recorded as expected failures.
+"""Regression tests for defects found by the repository audit.
 
-Each test asserts the CORRECT behaviour and is marked xfail(strict=True) with
-the finding it belongs to. While the defect exists the test fails, which pytest
-reports as "xfailed". The commit that fixes the defect makes the test pass,
-which strict mode reports as a failure ("XPASS(strict)") until the xfail marker
-is removed in that same commit. That gives a "fails before, passes after" proof
-for every fix.
-
-The F-numbers are the finding numbers of the repository audit; each reason
-also says in words what is wrong.
+Each test asserts the correct behaviour of something that used to be wrong.
+The F-numbers are the finding numbers of the audit; each section heading names
+the finding it guards. While a defect was open its test was recorded as an
+expected failure, and the commit that fixed it turned that into a plain test.
 """
 
 import base64
@@ -23,10 +18,6 @@ import shield
 import tools
 from fake_analysis import analysis_result
 from approval_support import SANDBOX_REPO, approve, authed_client, proposal, store_run
-
-
-def defect(finding, text):
-    return pytest.mark.xfail(strict=True, reason=f"{finding}: {text}")
 
 
 # ---------------------------------------------------------------- F-05
