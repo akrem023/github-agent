@@ -10,7 +10,7 @@ R.E.P.O. backend.
 
 from dotenv import load_dotenv
 
-load_dotenv(override=True)
+load_dotenv()
 
 import hashlib
 import hmac
