@@ -74,3 +74,46 @@ def agent_db(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "DB_PATH", str(tmp_path / "logs.db"))
     agent.init_db()
     return agent.DB_PATH
+
+
+# ---------------------------------------------------------------------------
+# Fixtures for the approval-gate tests (see approval_support.py)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    """Every test starts and ends with no runs, actions or idempotency keys."""
+    import server
+
+    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY):
+        store.clear()
+    yield
+    for store in (server.RUNS, server.ACTIONS, server.IDEMPOTENCY):
+        store.clear()
+
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+
+    import server
+
+    return TestClient(server.app)
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    """Replace every GitHub write/undo tool with a recorder."""
+    import tools
+    from approval_support import Recorder
+
+    rec = Recorder()
+    for name in ("open_pr", "open_owned_pr", "open_external_pr", "create_issue",
+                 "update_description", "update_topics"):
+        monkeypatch.setattr(tools, name, lambda _n=name, **kw: rec._write(_n, **kw))
+    for name in ("undo_action", "undo_owned_action", "undo_external_action",
+                 "restore_metadata"):
+        monkeypatch.setattr(tools, name, lambda _n=name, **kw: rec._undo(_n, **kw))
+    monkeypatch.setattr(tools, "is_owned_repo", lambda repo: rec.owned)
+    return rec
