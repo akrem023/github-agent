@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "R.E.P.O. - Read. Explain. Propose. Operate.",
+  "version": "0.1.0",
+  "description": "Adds a button on GitHub that explains a repository and proposes fixes, written only after you approve.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://github.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options.html"
+}
