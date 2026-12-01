@@ -1651,12 +1651,6 @@ def _undo(body: UndoIn):
                     "This repository is not allowlisted or owned by the authenticated account.",
                 )
 
-            if not hasattr(tools, "restore_metadata"):
-                raise HTTPException(
-                    500,
-                    "restore_metadata() is missing from tools.py.",
-                )
-
             previous_description = None
             previous_topics = None
 
