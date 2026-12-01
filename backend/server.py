@@ -745,17 +745,21 @@ def analyze(body: AnalyzeIn):
 
     can_write = not shield_flagged
     sandbox = is_allowed_repo(repo)
+    read_only_reason = None
 
     # Classify repositories using the identity of the contribution token.
-    # Sandbox repositories keep their dedicated workflow.
+    # Sandbox repositories keep their dedicated workflow. If the account
+    # cannot be verified (for example no contribution token is configured),
+    # the analysis is still returned, read-only: /approve re-checks ownership
+    # before any write and would refuse anyway.
     try:
         owned = False if sandbox else tools.is_owned_repo(repo)
-    except Exception as exc:
-        raise HTTPException(
-            503,
-            "Could not verify the authenticated GitHub account. "
-            "Check GITHUB_CONTRIBUTION_TOKEN before analyzing repositories "
-            f"for write operations. ({type(exc).__name__})",
+    except Exception:
+        owned = False
+        can_write = False
+        read_only_reason = (
+            "The GitHub account used for writing could not be verified, "
+            "so this analysis is read-only."
         )
 
     proposals = build_proposals(
@@ -784,6 +788,7 @@ def analyze(body: AnalyzeIn):
         "owned": owned,
         "can_write": can_write,
         "writes_blocked": shield_flagged,
+        "read_only_reason": read_only_reason,
         "summary": result.get("summary"),
         "license": result.get("license"),
         "languages": result.get("languages"),

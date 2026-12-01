@@ -22,7 +22,7 @@ import score
 import server
 import shield
 import tools
-from approval_support import approve, authed_client, proposal, store_run
+from approval_support import SANDBOX_REPO, approve, authed_client, proposal, store_run
 
 
 def defect(finding, text):
@@ -32,27 +32,50 @@ def defect(finding, text):
 # ---------------------------------------------------------------- F-05
 
 
-@defect("F-05", "read-only analysis fails with 503 when no write token is configured")
-def test_analysis_works_without_a_write_token(client, monkeypatch):
-    result = {
-        "run_id": "run-f05",
+def analysis_result(run_id="run-f05"):
+    return {
+        "run_id": run_id,
         "summary": "A small library.",
         "license": "MIT",
         "languages": {"Python": 100},
         "score": score.compute_score({}, {}, False),
         "shield": {"flagged": False, "count": 0, "findings": []},
     }
-    monkeypatch.setattr(server, "run_agent", lambda repo: result)
 
-    def no_write_token(repo):
-        raise RuntimeError("GITHUB_CONTRIBUTION_TOKEN is not configured.")
 
+def no_write_token(repo):
+    raise RuntimeError("GITHUB_CONTRIBUTION_TOKEN is not configured.")
+
+
+def test_analysis_works_without_a_write_token(client, gh, monkeypatch):
+    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result())
     monkeypatch.setattr(tools, "is_owned_repo", no_write_token)
 
     r = client.post("/analyze", json={"repo": "psf/requests"})
 
     assert r.status_code == 200
-    assert r.json()["can_write"] is False
+    body = r.json()
+    assert body["can_write"] is False
+    assert body["owned"] is False
+    assert body["read_only_reason"]
+    assert body["proposals"]
+
+    # ...and the write path still refuses: nothing is written.
+    first = body["proposals"][0]
+    approved = approve(client, first, run_id=body["run_id"])
+    assert approved.status_code == 503
+    assert gh.calls == []
+
+
+def test_a_sandbox_analysis_does_not_need_the_write_token(client, monkeypatch):
+    monkeypatch.setattr(server, "run_agent", lambda repo: analysis_result())
+    monkeypatch.setattr(tools, "is_owned_repo", no_write_token)
+
+    r = client.post("/analyze", json={"repo": SANDBOX_REPO})
+
+    assert r.status_code == 200
+    assert r.json()["can_write"] is True
+    assert r.json()["read_only_reason"] is None
 
 
 # ---------------------------------------------------------------- F-06
