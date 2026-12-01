@@ -83,7 +83,6 @@ def test_documentation_about_tokens_is_not_an_attack():
 # ---------------------------------------------------------------- F-08
 
 
-@defect("F-08", "two simultaneous approvals both write, so two pull requests are opened")
 def test_concurrent_approvals_write_only_once(gh, monkeypatch):
     p = proposal()
     store_run(p)
@@ -96,10 +95,12 @@ def test_concurrent_approvals_write_only_once(gh, monkeypatch):
 
     monkeypatch.setattr(tools, "open_pr", slow_open_pr)
 
+    answers = []
+
     def worker():
         local = authed_client()
         barrier.wait()
-        approve(local, p)
+        answers.append(approve(local, p))
 
     threads = [threading.Thread(target=worker) for _ in range(2)]
     for t in threads:
@@ -108,6 +109,10 @@ def test_concurrent_approvals_write_only_once(gh, monkeypatch):
         t.join()
 
     assert gh.count("open_pr") == 1
+    assert [a.status_code for a in answers] == [200, 200]
+    # the second caller is told the work was already done, with the same action
+    assert sorted(a.json()["already_done"] for a in answers) == [False, True]
+    assert len({a.json()["action_id"] for a in answers}) == 1
 
 
 # ---------------------------------------------------------------- F-17

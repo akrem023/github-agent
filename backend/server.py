@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import uuid
 
 from datetime import date
@@ -127,6 +128,13 @@ def require_token(x_repo_token: str | None = Header(default=None)):
 RUNS: dict[str, dict] = {}
 ACTIONS: dict[str, dict] = {}
 IDEMPOTENCY: dict[str, str] = {}
+
+# Approvals and undos run one at a time. Their endpoints are synchronous, so
+# FastAPI runs them in a thread pool; without this lock two identical requests
+# could both pass the idempotency check before either one stored its result.
+# Fine for a single-user tool; a per-key lock would be the refinement if
+# several users ever shared one backend.
+WRITE_LOCK = threading.Lock()
 
 
 # -------------------------------------------------------------
@@ -898,6 +906,11 @@ def license_preview(body: LicensePreviewIn):
 
 @app.post("/approve", dependencies=[Depends(require_token)])
 def approve(body: ApproveIn):
+    with WRITE_LOCK:
+        return _approve(body)
+
+
+def _approve(body: ApproveIn):
 
     run = RUNS.get(body.run_id)
 
@@ -1321,6 +1334,11 @@ def approve(body: ApproveIn):
 
 @app.post("/undo", dependencies=[Depends(require_token)])
 def undo(body: UndoIn):
+    with WRITE_LOCK:
+        return _undo(body)
+
+
+def _undo(body: UndoIn):
 
     action = ACTIONS.get(body.action_id)
 

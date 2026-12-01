@@ -551,3 +551,33 @@ def test_a_failed_template_download_is_a_502(client, monkeypatch):
 
     monkeypatch.setattr(server, "fetch_license_template", fail)
     assert preview(client).status_code == 502
+
+
+def test_two_simultaneous_undos_close_the_pull_request_once(client, gh, monkeypatch):
+    import threading
+    import time
+
+    from approval_support import authed_client
+
+    _, action_id = approved_action(client, gh)
+    recorded_undo = tools.undo_action
+
+    def slow_undo(**kwargs):
+        time.sleep(0.5)  # keeps the first undo in flight while the second arrives
+        return recorded_undo(**kwargs)
+
+    monkeypatch.setattr(tools, "undo_action", slow_undo)
+    barrier = threading.Barrier(2)
+
+    def worker():
+        local = authed_client()
+        barrier.wait()
+        local.post("/undo", json={"action_id": action_id})
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert gh.count("undo_action") == 1
