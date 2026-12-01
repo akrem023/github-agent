@@ -457,8 +457,9 @@ class Run:
 
         answer = parse_json(final)
 
-        # Ensure required repository information is available.
-        for name in ("get_repo_info", "read_readme"):
+        # Always read all three sources, whatever the model chose to call, so
+        # that Shield scans every one of them.
+        for name in ("get_repo_info", "read_readme", "read_dependencies"):
 
             if name not in self.results:
                 self.run_tool(
@@ -522,19 +523,30 @@ class Run:
             explain.content
         )
 
+        summary = clean_text(
+            answer.get("summary", "")
+        )
+
+        license_explanation = clean_text(
+            answer.get("license_explanation", "")
+        )
+
+        # The model wrote these from untrusted repository text, and the server
+        # puts them into proposed files and descriptions, so scan them too.
+        self.findings += shield.scan(
+            "llm_output",
+            [summary, license_explanation, score["explanation"]]
+        )
+
         return {
             "run_id": self.id,
             "repo": self.repo,
 
-            "summary": clean_text(
-                answer.get("summary", "")
-            ),
+            "summary": summary,
 
             "license": {
                 "name": info.get("license"),
-                "explanation": clean_text(
-                    answer.get("license_explanation", "")
-                )
+                "explanation": license_explanation
             },
 
             "languages": info.get("languages", {}),
