@@ -243,6 +243,17 @@ def clean_summary(summary, max_length=350) -> str:
     return summary
 
 
+# GitHub topics allow only lowercase letters, digits and hyphens, so a few
+# language names cannot be turned into a topic by removing characters: "C++"
+# and "C#" would both become "c". These are the conventional topics for them.
+TOPIC_ALIASES = {
+    "c++": "cpp",
+    "c#": "csharp",
+    "f#": "fsharp",
+    "objective-c++": "objective-cpp",
+}
+
+
 def extract_language_topics(languages) -> list[str]:
     """Convert detected repository languages into GitHub topics."""
 
@@ -270,10 +281,13 @@ def extract_language_topics(languages) -> list[str]:
     for name in names:
         topic = name.strip().lower().replace(" ", "-")
 
-        topic = "".join(
-            char
-            for char in topic
-            if char.isalnum() or char == "-"
+        topic = TOPIC_ALIASES.get(
+            topic,
+            "".join(
+                char
+                for char in topic
+                if char.isalnum() or char == "-"
+            ),
         )
 
         topic = topic.strip("-")
