@@ -577,16 +577,19 @@ def open_external_pr(
     fork, fork_created = get_or_create_fork(repo_name)
 
     base_branch = upstream.default_branch
-    fork_branch = fork.default_branch
 
     branch = f"repo-agent/{uuid.uuid4().hex[:10]}"
 
-    # Create the working branch inside the user's fork.
-    base_ref = fork.get_git_ref(f"heads/{fork_branch}")
+    # Create the working branch inside the user's fork, starting from the
+    # current tip of the upstream default branch. A fork that was never synced
+    # lags behind upstream, and a branch cut from its own tip would put the
+    # pull request on an outdated base. Commits of the upstream repository are
+    # visible from its forks, so the branch can start from one.
+    upstream_tip = upstream.get_git_ref(f"heads/{base_branch}").object.sha
 
     fork.create_git_ref(
         ref=f"refs/heads/{branch}",
-        sha=base_ref.object.sha,
+        sha=upstream_tip,
     )
 
     try:
