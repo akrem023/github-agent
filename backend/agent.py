@@ -14,6 +14,7 @@ from openai import (
     RateLimitError,
 )
 
+import config
 import shield
 import tools
 from score import compute_score, has_contributing_or_template
@@ -27,7 +28,6 @@ MAX_CALLS = 15
 MAX_RETRIES = 2
 LLM_TIMEOUT = 30  # seconds for one HTTP request to the LLM
 BACKOFF_SECONDS = 5  # pause before a retry grows by this much per attempt
-DB_PATH = "logs.db"
 
 if not os.environ.get("GROQ_API_KEY"):
     raise RuntimeError(
@@ -118,7 +118,7 @@ IMPL = {
 # ---------- Logging ----------
 
 def init_db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(config.db_path())
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS events (
@@ -140,7 +140,7 @@ def init_db():
 
 
 def log(run_id, kind, name, inp, out, ms, tin=None, tout=None):
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(config.db_path())
 
     con.execute(
         """

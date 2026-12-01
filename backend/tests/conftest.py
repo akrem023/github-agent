@@ -67,14 +67,21 @@ def block_network():
     patch.undo()
 
 
+@pytest.fixture(autouse=True)
+def isolated_db(tmp_path, monkeypatch):
+    """Every test gets its own empty database, never the developer's logs.db."""
+    path = str(tmp_path / "logs.db")
+    monkeypatch.setenv("REPO_DB_PATH", path)
+    return path
+
+
 @pytest.fixture
-def agent_db(tmp_path, monkeypatch):
-    """Point the agent's event log at a throwaway database."""
+def agent_db(isolated_db):
+    """The throwaway database, with the agent's event table created."""
     import agent
 
-    monkeypatch.setattr(agent, "DB_PATH", str(tmp_path / "logs.db"))
     agent.init_db()
-    return agent.DB_PATH
+    return isolated_db
 
 
 # ---------------------------------------------------------------------------

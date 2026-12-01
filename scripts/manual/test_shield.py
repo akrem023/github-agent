@@ -2,6 +2,7 @@ import json
 import sqlite3
 
 import agent
+import config
 import shield
 
 # Part 1: the shield on plain strings
@@ -27,7 +28,7 @@ r = agent.run_agent("psf/requests")
 print("Shield:", json.dumps(r["shield"], indent=2))
 print("Summary:", r["summary"])
 
-con = sqlite3.connect(agent.DB_PATH)
+con = sqlite3.connect(config.db_path())
 rows = con.execute(
     "SELECT kind, name, input FROM events WHERE run_id=? ORDER BY id", (r["run_id"],)
 ).fetchall()

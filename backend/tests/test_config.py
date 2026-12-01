@@ -176,3 +176,30 @@ def test_no_personal_organisation_or_old_token_name_is_hard_coded():
         if re.search(r"""["']SANDBOX_TOKEN["']""", p.read_text(encoding="utf-8"))
     ]
     assert readers == ["config.py"]
+
+
+# ---------------------------------------------------------------- the database file
+
+def test_the_database_defaults_to_the_backend_folder_whatever_the_working_folder(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    path = Path(config.db_path({}))
+
+    assert path.is_absolute()
+    assert path == BACKEND / "logs.db"
+
+
+def test_the_database_path_can_be_set():
+    assert config.db_path({"REPO_DB_PATH": " /data/repo.db "}) == "/data/repo.db"
+
+
+def test_the_event_log_is_written_to_the_configured_database(agent_db):
+    import sqlite3
+
+    import agent
+
+    agent.log("run-1", "tool", "read_readme", {}, {"ok": True}, 5)
+
+    con = sqlite3.connect(agent_db)
+    assert con.execute("SELECT run_id, name FROM events").fetchall() == [("run-1", "read_readme")]
+    con.close()

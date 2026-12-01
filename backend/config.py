@@ -9,12 +9,17 @@ these variables.
     GITHUB_SANDBOX_TOKEN  A token with write access to that organisation.
     SANDBOX_TOKEN         The older name of GITHUB_SANDBOX_TOKEN. Still accepted.
 
+    REPO_DB_PATH          The SQLite file for the event log and the approval state.
+                          Default: logs.db in the backend folder, whichever folder
+                          the server is started from.
+
 The functions take the environment as an argument so that tests can pass their
 own. By default they read os.environ when they are called.
 """
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 # The demo repositories the sandbox holds. seed_sandbox.py creates exactly
 # these, and the backend writes to no other repository in the sandbox
@@ -46,4 +51,15 @@ def sandbox_token(env: Mapping[str, str] | None = None) -> str:
     return (
         env.get("GITHUB_SANDBOX_TOKEN", "").strip()
         or env.get("SANDBOX_TOKEN", "").strip()
+    )
+
+
+def db_path(env: Mapping[str, str] | None = None) -> str:
+    """The SQLite file for the event log and the approval state."""
+
+    env = os.environ if env is None else env
+
+    return (
+        env.get("REPO_DB_PATH", "").strip()
+        or str(Path(__file__).resolve().parent / "logs.db")
     )
