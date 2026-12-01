@@ -205,8 +205,13 @@ def parse_json(text: str) -> dict:
         }
 
 
-def assistant_to_dict(msg) -> dict:
-    """Convert assistant message into API-compatible dictionary."""
+def assistant_to_dict(msg, first_call_only=False) -> dict:
+    """Convert assistant message into API-compatible dictionary.
+
+    The chat API wants a reply for every tool call id in the history. The
+    agent answers one call per turn, so it keeps only the first call when it
+    stores the message, and the model asks for the others on a later turn.
+    """
 
     d = {
         "role": "assistant",
@@ -223,7 +228,11 @@ def assistant_to_dict(msg) -> dict:
                     "arguments": tc.function.arguments or "{}"
                 }
             }
-            for tc in msg.tool_calls
+            for tc in (
+                msg.tool_calls[:1]
+                if first_call_only
+                else msg.tool_calls
+            )
         ]
 
     return d
@@ -461,7 +470,9 @@ class Run:
 
             msg = self.llm(messages)
 
-            messages.append(assistant_to_dict(msg))
+            messages.append(
+                assistant_to_dict(msg, first_call_only=True)
+            )
 
             if not msg.tool_calls:
                 final = msg.content or ""

@@ -114,3 +114,20 @@ def test_model_output_is_scanned_before_it_can_reach_a_proposal(world, monkeypat
 def test_ordinary_model_output_adds_no_findings(world, monkeypatch):
     result, _ = run(monkeypatch, [reply(ANSWER), reply("It passed every check.")])
     assert result["shield"]["count"] == 0
+
+
+def test_a_turn_with_two_tool_calls_leaves_no_call_unanswered(world, monkeypatch):
+    two_calls = reply(tool_calls=[
+        tool_call("get_repo_info", json.dumps({"repo": "psf/requests"}), "call-a"),
+        tool_call("read_readme", json.dumps({"repo": "psf/requests"}), "call-b"),
+    ])
+    result, llm = run(monkeypatch, [two_calls, reply(ANSWER), reply("Score explained.")])
+
+    assert "error" not in result
+
+    history = llm.calls[0]["messages"]  # the tool loop keeps appending to one list
+    asked = [c["id"] for m in history if m["role"] == "assistant" for c in m.get("tool_calls", [])]
+    answered = [m["tool_call_id"] for m in history if m["role"] == "tool"]
+
+    assert asked == ["call-a"]
+    assert answered == asked
