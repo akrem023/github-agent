@@ -9,6 +9,7 @@ def analysis_result(run_id="run-1"):
         "summary": "A small library.",
         "license": "MIT",
         "languages": {"Python": 100},
+        "readme": {"readable": True, "found": False, "path": None, "text": "", "truncated": False},
         "score": score.compute_score({}, {}, False),
         "shield": {"flagged": False, "count": 0, "findings": []},
     }

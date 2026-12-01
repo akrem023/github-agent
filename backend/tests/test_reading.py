@@ -13,12 +13,14 @@ def b64(text):
 
 
 def inline(text):
-    return SimpleNamespace(encoding="base64", content=b64(text), sha="inline", size=len(text))
+    return SimpleNamespace(
+        encoding="base64", content=b64(text), sha="inline", size=len(text), path="README.md"
+    )
 
 
 def large(sha="blob-sha", size=2_000_000):
     """What the contents API returns for a file above 1 MB: no inline content."""
-    return SimpleNamespace(encoding="none", content="", sha=sha, size=size)
+    return SimpleNamespace(encoding="none", content="", sha=sha, size=size, path="README.md")
 
 
 class FakeRepo:
@@ -61,6 +63,7 @@ def test_a_readme_above_1mb_is_read_through_the_blob_api(repo):
     result = tools.read_readme("psf/requests")
 
     assert result["found"] is True
+    assert result["path"] == "README.md"
     assert result["word_count"] == 3000
     assert result["truncated"] is True
     assert result["text"] == text[: tools.MAX_README_CHARS]

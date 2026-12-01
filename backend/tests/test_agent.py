@@ -131,3 +131,27 @@ def test_a_turn_with_two_tool_calls_leaves_no_call_unanswered(world, monkeypatch
 
     assert asked == ["call-a"]
     assert answered == asked
+
+
+def test_the_result_carries_the_readme_it_read(world, monkeypatch):
+    world.data["read_readme"] = {
+        "found": True, "path": "README.md", "word_count": 400,
+        "text": "# Title\n\nA clean README.", "truncated": False,
+    }
+    result, _ = run(monkeypatch, [reply(ANSWER), reply("Score explained.")])
+
+    assert result["readme"] == {
+        "readable": True, "found": True, "path": "README.md",
+        "text": "# Title\n\nA clean README.", "truncated": False,
+    }
+
+
+def test_a_readme_that_could_not_be_read_is_not_reported_as_missing(world, monkeypatch):
+    def broken(repo):
+        raise RuntimeError("GitHub is down")
+
+    monkeypatch.setitem(agent.IMPL, "read_readme", broken)
+    result, _ = run(monkeypatch, [reply(ANSWER), reply("Score explained.")])
+
+    assert result["readme"]["readable"] is False
+    assert result["readme"]["found"] is False

@@ -205,6 +205,31 @@ def parse_json(text: str) -> dict:
         }
 
 
+def readme_state(result) -> dict:
+    """What the analysis knows about the README, for building a proposal.
+
+    "readable" is False when the README could not be read at all (an error,
+    not an absent file), so that nothing is proposed on a guess.
+    """
+
+    if not isinstance(result, dict):
+        return {
+            "readable": False,
+            "found": False,
+            "path": None,
+            "text": "",
+            "truncated": False,
+        }
+
+    return {
+        "readable": True,
+        "found": bool(result.get("found")),
+        "path": result.get("path"),
+        "text": result.get("text", ""),
+        "truncated": bool(result.get("truncated")),
+    }
+
+
 def assistant_to_dict(msg, first_call_only=False) -> dict:
     """Convert assistant message into API-compatible dictionary.
 
@@ -595,6 +620,8 @@ class Run:
             },
 
             "languages": info.get("languages", {}),
+
+            "readme": readme_state(self.results.get("read_readme")),
 
             "score": score,
 

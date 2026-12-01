@@ -288,12 +288,14 @@ def read_readme(repo: str) -> dict:
     r = gh().get_repo(_check_repo_name(repo))
 
     try:
-        text = _decode(r.get_readme(), r)
+        readme_file = r.get_readme()
+        text = _decode(readme_file, r)
 
     except GithubException as e:
         if e.status == 404:
             return {
                 "found": False,
+                "path": None,
                 "text": "",
                 "word_count": 0,
                 "truncated": False,
@@ -303,6 +305,7 @@ def read_readme(repo: str) -> dict:
 
     return {
         "found": True,
+        "path": readme_file.path,
         "text": text[:MAX_README_CHARS],
         "word_count": len(text.split()),
         "truncated": len(text) > MAX_README_CHARS,

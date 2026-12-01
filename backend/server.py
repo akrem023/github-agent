@@ -20,6 +20,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import uuid
 
@@ -454,6 +455,227 @@ class UndoIn(BaseModel):
 # Proposal generation
 # -------------------------------------------------------------
 
+# -------------------------------------------------------------
+# README proposal
+# -------------------------------------------------------------
+
+# Sections a README proposal can add, in order. A section counts as present
+# when the README has a heading that contains one of its keywords. The text
+# is a placeholder for the owner to fill in, and it is labelled as one.
+README_SECTIONS = (
+    (
+        "Features",
+        ("feature",),
+        "Document the main features of this project.",
+    ),
+    (
+        "Requirements",
+        ("requirement", "prerequisite", "dependenc"),
+        "Document the software, tools and dependencies required to run this project.",
+    ),
+    (
+        "Installation",
+        ("install", "setup", "set up", "getting started"),
+        "Add the installation and configuration instructions for this project.",
+    ),
+    (
+        "Usage",
+        ("usage", "example", "quick start", "quickstart", "how to use", "getting started"),
+        "Show how to use the project, with commands or screenshots where they help.",
+    ),
+    (
+        "Project Structure",
+        ("structure", "layout", "directory"),
+        "Explain the purpose of the important directories and files.",
+    ),
+    (
+        "Contributing",
+        ("contribut",),
+        "Describe how to contribute, or link to CONTRIBUTING.md if the repository has one.",
+    ),
+    (
+        "License",
+        ("licen",),
+        "State the license of this project.",
+    ),
+)
+
+TECHNOLOGY_KEYWORDS = ("technolog", "tech stack", "built with", "language")
+
+
+def readme_headings(markdown: str) -> list[str]:
+    """Lowercased headings of a Markdown text, ignoring fenced code."""
+
+    text = re.sub(
+        r"^(```|~~~).*?^\1",
+        "",
+        markdown,
+        flags=re.S | re.M,
+    )
+
+    atx = re.findall(
+        r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$",
+        text,
+        flags=re.M,
+    )
+
+    setext = re.findall(
+        r"^ {0,3}(\S.*?)[ \t]*\n[ \t]*(?:=+|-{2,})[ \t]*$",
+        text,
+        flags=re.M,
+    )
+
+    return [heading.lower() for heading in atx + setext]
+
+
+def readme_language_text(languages) -> str:
+    """Names of the detected languages, as a comma-separated line."""
+
+    if isinstance(languages, dict):
+        names = list(languages.keys())
+
+    elif isinstance(languages, list):
+        names = [
+            item if isinstance(item, str) else item.get("name", "")
+            for item in languages
+            if isinstance(item, (str, dict))
+        ]
+
+    else:
+        names = []
+
+    return ", ".join(str(item) for item in names if item)
+
+
+def missing_readme_sections(
+    existing: str,
+    language_text: str,
+) -> list[tuple[str, str]]:
+    """(heading, body) for each section the README does not have yet."""
+
+    headings = readme_headings(existing)
+
+    def present(keywords) -> bool:
+        return any(
+            keyword in heading
+            for heading in headings
+            for keyword in keywords
+        )
+
+    sections = []
+
+    if not present(TECHNOLOGY_KEYWORDS):
+        sections.append((
+            "Technologies",
+            language_text
+            or "> **TODO:** List the languages and tools this project uses.",
+        ))
+
+    for title, keywords, todo in README_SECTIONS:
+        if not present(keywords):
+            sections.append((title, f"> **TODO:** {todo}"))
+
+    return sections
+
+
+def build_readme_proposal(
+    name: str,
+    summary: str,
+    languages,
+    readme,
+) -> dict | None:
+    """Propose a README, keeping the one the repository already has.
+
+    A repository without a README gets a new one. A repository with a short
+    README keeps its text and gets only the sections it lacks, appended below
+    it. Nothing is proposed when the README cannot be read, is too large to
+    have been read in full, or is not README.md, because a proposal built on
+    a guess could replace text the owner wrote.
+    """
+
+    readme = readme if isinstance(readme, dict) else {}
+
+    if not readme.get("readable"):
+        return None
+
+    language_text = readme_language_text(languages)
+    existing = None
+
+    if readme.get("found"):
+        if readme.get("truncated") or readme.get("path") != "README.md":
+            return None
+
+        existing = readme.get("text") or ""
+
+    if existing and existing.strip():
+        sections = missing_readme_sections(existing, language_text)
+
+        if not sections:
+            return None
+
+        file_content = (
+            existing.rstrip("\n")
+            + "\n\n"
+            + "\n\n".join(
+                f"## {title}\n\n{body}"
+                for title, body in sections
+            )
+            + "\n"
+        )
+
+        description = (
+            "The README has fewer than 150 words. Your current text is kept "
+            "as it is, and the missing sections are added below it as TODO "
+            "placeholders. Review and edit before approval."
+        )
+
+        body = (
+            "Keeps the existing README text and adds the missing sections "
+            "below it as TODO placeholders. Fill them in before merging."
+        )
+
+    else:
+        overview = summary or f"Documentation for the {name} project."
+        sections = [
+            (
+                "Technologies",
+                language_text
+                or "> **TODO:** List the languages and tools this project uses.",
+            )
+        ] + [
+            (title, f"> **TODO:** {todo}")
+            for title, _, todo in README_SECTIONS
+        ]
+
+        file_content = f"# {name}\n\n## Overview\n\n{overview}\n\n" + "\n\n".join(
+            f"## {title}\n\n{body}"
+            for title, body in sections
+        ) + "\n"
+
+        description = (
+            "The repository has no README, or its README is empty. Review "
+            "and edit the proposed documentation before approval."
+        )
+
+        body = (
+            "Adds a README based on the available repository analysis. "
+            "The sections marked TODO are placeholders to fill in before "
+            "merging."
+        )
+
+    return {
+        "id": "p2",
+        "kind": "open_pr",
+        "title": "Improve the README",
+        "description": description,
+        "body": body,
+        "file_path": "README.md",
+        "file_content": file_content,
+        # The file as it is now, so the panel can show what is kept.
+        "current_content": existing,
+    }
+
+
 def build_proposals(
     repo: str,
     checks: list[dict],
@@ -528,93 +750,15 @@ def build_proposals(
 
     if "README present and 150+ words" in failed:
 
-        project_description = (
-            summary
-            if summary
-            else f"Documentation for the {name} project."
+        readme_proposal = build_readme_proposal(
+            name,
+            summary,
+            languages,
+            analysis.get("readme"),
         )
 
-        if isinstance(languages, dict):
-            language_names = list(languages.keys())
-
-        elif isinstance(languages, list):
-            language_names = [
-                item if isinstance(item, str)
-                else item.get("name", "")
-                for item in languages
-                if isinstance(item, (str, dict))
-            ]
-
-        else:
-            language_names = []
-
-        language_text = (
-            ", ".join(
-                str(item)
-                for item in language_names
-                if item
-            )
-            if language_names
-            else "Review the repository files to identify requirements."
-        )
-
-        readme_content = f"""# {name}
-
-## Overview
-
-{project_description}
-
-## Technologies
-
-{language_text}
-
-## Features
-
-Review the repository implementation and document its main features here.
-
-## Requirements
-
-Document the software, tools, and dependencies required to run this project.
-
-## Installation
-
-Add the installation and configuration instructions for this project.
-
-## Usage
-
-Provide examples of how to use the project, including relevant commands
-or screenshots where appropriate.
-
-## Project Structure
-
-Explain the purpose of the important directories and files.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines
-if that file is present.
-
-## License
-
-Add the license selected by the repository owner.
-"""
-
-        add_proposal({
-            "id": "p2",
-            "kind": "open_pr",
-            "title": "Improve the README",
-            "description": (
-                "The README is missing or contains fewer than 150 words. "
-                "Review and edit the proposed documentation before approval."
-            ),
-            "body": (
-                "Adds an improved README based on the available "
-                "repository analysis. Review all project-specific "
-                "details before merging."
-            ),
-            "file_path": "README.md",
-            "file_content": readme_content,
-        })
+        if readme_proposal:
+            add_proposal(readme_proposal)
 
     # ---------------------------------------------------------
     # 3. Missing description
