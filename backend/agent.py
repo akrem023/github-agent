@@ -21,6 +21,11 @@ MAX_CALLS = 15
 MAX_RETRIES = 2
 DB_PATH = "logs.db"
 
+if not os.environ.get("GROQ_API_KEY"):
+    raise RuntimeError(
+        "GROQ_API_KEY is not set. Copy backend/.env.example to backend/.env and fill it in."
+    )
+
 client = OpenAI(
     api_key=os.environ["GROQ_API_KEY"],
     base_url="https://api.groq.com/openai/v1"
