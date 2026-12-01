@@ -127,7 +127,6 @@ def test_concurrent_approvals_write_only_once(gh, monkeypatch):
 # ---------------------------------------------------------------- F-17
 
 
-@defect("F-17", "run_tool raises AttributeError when the arguments are not an object")
 @pytest.mark.parametrize("bad_args", [None, [], "x", 5])
 def test_run_tool_survives_arguments_that_are_not_an_object(agent_db, bad_args):
     run = agent.Run("psf/requests")

@@ -397,6 +397,10 @@ class Run:
         self.spend_call()
         t0 = time.time()
 
+        # The model sends the arguments as JSON, which may not be an object.
+        if not isinstance(args, dict):
+            args = {}
+
         if name not in IMPL:
 
             out = {
