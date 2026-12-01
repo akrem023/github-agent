@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 
+import proposals
 import server
 
 AUTH = {"X-Repo-Token": "test-api-token"}
@@ -81,7 +82,7 @@ def proposal(kind="open_pr", pid="p1", **fields):
     if kind == "add_license":
         base.update(file_path="LICENSE")
     base.update(fields)
-    return server.proposal_response(base)
+    return proposals.proposal_response(base)
 
 
 def store_run(*proposals, repo=SANDBOX_REPO, run_id="run1", flagged=False,

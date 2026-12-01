@@ -2,6 +2,7 @@
 
 import pytest
 
+import proposals
 import server
 from approval_support import authed_client
 from fake_analysis import analysis_result
@@ -31,7 +32,7 @@ def p2(analysis_readme, failed=True, languages=None, summary="A table tool."):
         "languages": languages if languages is not None else {"Python": 100},
         "readme": analysis_readme,
     }
-    found = [p for p in server.build_proposals("owner/tinytool", checks(not failed), analysis) if p["id"] == "p2"]
+    found = [p for p in proposals.build_proposals("owner/tinytool", checks(not failed), analysis) if p["id"] == "p2"]
     return found[0] if found else None
 
 

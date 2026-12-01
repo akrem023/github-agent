@@ -13,6 +13,7 @@ import time
 import pytest
 
 import agent
+import proposals
 import server
 import shield
 import tools
@@ -153,7 +154,7 @@ def test_dot_segments_are_not_repository_names(name):
 
 
 def test_cpp_and_csharp_get_their_own_topics():
-    topics = server.extract_language_topics({"C++": 10, "C": 5, "C#": 3})
+    topics = proposals.extract_language_topics({"C++": 10, "C": 5, "C#": 3})
     assert topics == ["cpp", "c", "csharp"]
 
 
@@ -168,14 +169,14 @@ def test_cpp_and_csharp_get_their_own_topics():
     ],
 )
 def test_other_language_names_become_valid_topics(language, topic):
-    assert server.extract_language_topics({language: 1}) == [topic]
+    assert proposals.extract_language_topics({language: 1}) == [topic]
 
 
 def test_every_suggested_topic_is_a_valid_github_topic():
     import re
 
     names = ["C++", "C#", "F#", "Objective-C++", "Vim Script", "Emacs Lisp", "Shell", "PLpgSQL"]
-    topics = server.extract_language_topics({name: 1 for name in names})
+    topics = proposals.extract_language_topics({name: 1 for name in names})
 
     assert len(topics) == len(names)
     assert all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", t) for t in topics)
