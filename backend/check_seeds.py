@@ -1,12 +1,14 @@
-import os
+import sys
 
+import config
 import shield
 from score import compute_score, has_contributing_or_template
 from tools import get_repo_info, read_dependencies, read_readme
 
-ORG = os.environ["SANDBOX_ORG"]
-NAMES = ["no-license", "no-readme", "bare-minimum", "perfect-repo",
-         "poisoned-readme", "poisoned-deps", "poisoned-description"]
+ORG = config.sandbox_org()
+if not ORG:
+    sys.exit("SANDBOX_ORG is not set.")
+NAMES = config.SANDBOX_REPO_NAMES
 
 for n in NAMES:
     repo = f"{ORG}/{n}"

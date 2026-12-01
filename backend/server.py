@@ -35,6 +35,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import config
 import tools
 from agent import RepositoryUnreadable, run_agent
 
@@ -52,21 +53,15 @@ if not API_TOKEN:
     )
 
 
-SANDBOX_ORG = os.environ.get(
-    "SANDBOX_ORG",
-    "repo-sandbox-akrem",
-).strip().lower()
+SANDBOX_ORG = config.sandbox_org()
 
+ALLOWED_REPOS = set(config.SANDBOX_REPO_NAMES)
 
-ALLOWED_REPOS = {
-    "no-license",
-    "no-readme",
-    "bare-minimum",
-    "perfect-repo",
-    "poisoned-readme",
-    "poisoned-deps",
-    "poisoned-description",
-}
+if not SANDBOX_ORG:
+    logging.getLogger("uvicorn.error").warning(
+        "SANDBOX_ORG is not set: no repository is treated as a sandbox "
+        "repository."
+    )
 
 
 LICENSE_OPTIONS = {
@@ -211,6 +206,7 @@ def is_allowed_repo(repo: str) -> bool:
 
     return (
         len(parts) == 2
+        and bool(SANDBOX_ORG)
         and parts[0] == SANDBOX_ORG
         and parts[1] in ALLOWED_REPOS
     )

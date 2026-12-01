@@ -1,8 +1,10 @@
-import os
 from github import Auth, Github, GithubException
 
-gh = Github(auth=Auth.Token(os.environ["GITHUB_TOKEN"]))
-org = os.environ["SANDBOX_ORG"]
+import config
+
+# Creating a branch needs write access, so this uses the sandbox token.
+gh = Github(auth=Auth.Token(config.sandbox_token()))
+org = config.sandbox_org()
 
 repo = gh.get_repo(f"{org}/no-license")
 

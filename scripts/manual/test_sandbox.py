@@ -1,7 +1,8 @@
-import os
 from github import Auth, Github
 
-gh = Github(auth=Auth.Token(os.environ["SANDBOX_TOKEN"]))
-org = gh.get_organization(os.environ["SANDBOX_ORG"])
+import config
+
+gh = Github(auth=Auth.Token(config.sandbox_token()))
+org = gh.get_organization(config.sandbox_org())
 print("Org found:", org.login)
 print("Repos now:", [r.name for r in org.get_repos()])

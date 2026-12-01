@@ -34,5 +34,5 @@ once from the `backend` folder first:
     python -c "import agent; agent.init_db()"
 
 Several of them write to real repositories or spend API quota: read a script
-before running it. `test_sandbox.py` expects the variable `SANDBOX_TOKEN`
-(see `backend/.env.example`).
+before running it. `test_sandbox.py` and `test_write.py` use the sandbox settings
+`SANDBOX_ORG` and `GITHUB_SANDBOX_TOKEN` (see `backend/.env.example`).

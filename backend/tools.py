@@ -7,6 +7,8 @@ import uuid
 
 from github import Auth, Github, GithubException
 
+import config
+
 
 MAX_README_CHARS = 6000
 MAX_READ_BYTES = 5_000_000  # larger files are reported as unreadable
@@ -60,7 +62,7 @@ def sandbox_gh() -> Github:
     global _sandbox_gh
 
     if _sandbox_gh is None:
-        token = os.environ.get("GITHUB_SANDBOX_TOKEN")
+        token = config.sandbox_token()
 
         if not token:
             raise RuntimeError(
