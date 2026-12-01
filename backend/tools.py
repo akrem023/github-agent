@@ -7,8 +7,11 @@ import uuid
 
 from github import Auth, Github, GithubException
 
+import config
+
 
 MAX_README_CHARS = 6000
+MAX_READ_BYTES = 5_000_000  # larger files are reported as unreadable
 MAX_DEPS_CHARS = 3000
 MAX_PR_FILE_CHARS = 50000
 MAX_ISSUE_BODY_CHARS = 65000
@@ -59,7 +62,7 @@ def sandbox_gh() -> Github:
     global _sandbox_gh
 
     if _sandbox_gh is None:
-        token = os.environ.get("GITHUB_SANDBOX_TOKEN")
+        token = config.sandbox_token()
 
         if not token:
             raise RuntimeError(
@@ -134,6 +137,10 @@ def _check_repo_name(repo: str) -> str:
     ):
         raise ValueError("repo must look like owner/name")
 
+    # "." and ".." match the pattern above but are path segments, not names.
+    if any(part in {".", ".."} for part in repo.split("/")):
+        raise ValueError("repo must look like owner/name")
+
     return repo
 
 
@@ -167,9 +174,35 @@ def _validate_pr(
         raise ValueError("File content is too large.")
 
 
-def _decode(content_file) -> str:
-    return base64.b64decode(content_file.content).decode(
-        "utf-8",
+def _decode(content_file, repo=None) -> str:
+    """Return the text of a file from the GitHub contents API.
+
+    For files above 1 MB the API sends no inline content: the encoding is
+    "none" and the content is empty. Those files are fetched as a git blob
+    through `repo` instead, so they are not mistaken for empty files.
+    """
+
+    if getattr(content_file, "encoding", "base64") == "base64":
+        data = content_file.content
+
+    else:
+        if repo is None or not getattr(content_file, "sha", None):
+            raise ValueError("The file has no inline content and cannot be fetched.")
+
+        if (getattr(content_file, "size", 0) or 0) > MAX_READ_BYTES:
+            raise ValueError("The file is too large to read.")
+
+        blob = repo.get_git_blob(content_file.sha)
+
+        if blob.encoding != "base64":
+            raise ValueError("The file could not be read.")
+
+        data = blob.content
+
+    # utf-8-sig drops a leading byte order mark (common in files edited on
+    # Windows) and behaves like utf-8 otherwise.
+    return base64.b64decode(data).decode(
+        "utf-8-sig",
         errors="replace",
     )
 
@@ -257,12 +290,14 @@ def read_readme(repo: str) -> dict:
     r = gh().get_repo(_check_repo_name(repo))
 
     try:
-        text = _decode(r.get_readme())
+        readme_file = r.get_readme()
+        text = _decode(readme_file, r)
 
     except GithubException as e:
         if e.status == 404:
             return {
                 "found": False,
+                "path": None,
                 "text": "",
                 "word_count": 0,
                 "truncated": False,
@@ -272,6 +307,7 @@ def read_readme(repo: str) -> dict:
 
     return {
         "found": True,
+        "path": readme_file.path,
         "text": text[:MAX_README_CHARS],
         "word_count": len(text.split()),
         "truncated": len(text) > MAX_README_CHARS,
@@ -298,7 +334,7 @@ def read_dependencies(repo: str) -> dict:
     files = []
 
     for name in found:
-        content = _decode(r.get_contents(name))
+        content = _decode(r.get_contents(name), r)
 
         files.append({
             "name": name,
@@ -541,16 +577,19 @@ def open_external_pr(
     fork, fork_created = get_or_create_fork(repo_name)
 
     base_branch = upstream.default_branch
-    fork_branch = fork.default_branch
 
     branch = f"repo-agent/{uuid.uuid4().hex[:10]}"
 
-    # Create the working branch inside the user's fork.
-    base_ref = fork.get_git_ref(f"heads/{fork_branch}")
+    # Create the working branch inside the user's fork, starting from the
+    # current tip of the upstream default branch. A fork that was never synced
+    # lags behind upstream, and a branch cut from its own tip would put the
+    # pull request on an outdated base. Commits of the upstream repository are
+    # visible from its forks, so the branch can start from one.
+    upstream_tip = upstream.get_git_ref(f"heads/{base_branch}").object.sha
 
     fork.create_git_ref(
         ref=f"refs/heads/{branch}",
-        sha=base_ref.object.sha,
+        sha=upstream_tip,
     )
 
     try:
@@ -920,217 +959,8 @@ def update_topics(
     }
 
 # --------------------------------------------------
-# Repository metadata updates
+# Undo repository metadata updates
 # --------------------------------------------------
-
-_UNSET = object()
-
-
-def _validate_metadata(
-    description=_UNSET,
-    topics=_UNSET,
-):
-    """Validate editable GitHub repository metadata."""
-
-    if description is not _UNSET:
-        if description is not None and (
-            not isinstance(description, str)
-            or len(description) > 350
-        ):
-            raise ValueError(
-                "Description must be text with at most 350 characters."
-            )
-
-    if topics is not _UNSET:
-        if (
-            not isinstance(topics, list)
-            or len(topics) > 20
-        ):
-            raise ValueError("Topics must be a list of at most 20 items.")
-
-        for topic in topics:
-            if (
-                not isinstance(topic, str)
-                or not re.fullmatch(
-                    r"[a-z0-9][a-z0-9-]{0,49}",
-                    topic,
-                )
-            ):
-                raise ValueError(
-                    "Each topic must use lowercase letters, numbers "
-                    "and hyphens, with a maximum of 50 characters."
-                )
-
-    if description is _UNSET and topics is _UNSET:
-        raise ValueError("No metadata changes were provided.")
-
-
-def _apply_metadata(
-    repo,
-    description=_UNSET,
-    topics=_UNSET,
-):
-    """Apply validated metadata and return the previous values."""
-
-    _validate_metadata(description, topics)
-
-    previous = {
-        "description": repo.description,
-        "topics": repo.get_topics(),
-    }
-
-    if description is not _UNSET:
-        repo.edit(description=description)
-
-    if topics is not _UNSET:
-        repo.replace_topics(*topics)
-
-    return {
-        "previous": previous,
-        "updated": {
-            "description": (
-                repo.description
-                if description is not _UNSET
-                else previous["description"]
-            ),
-            "topics": (
-                repo.get_topics()
-                if topics is not _UNSET
-                else previous["topics"]
-            ),
-        },
-    }
-
-
-def update_sandbox_metadata(
-    repo_name: str,
-    description=_UNSET,
-    topics=_UNSET,
-) -> dict:
-    """Update metadata in an approved sandbox repository."""
-
-    repo_name = _check_repo_name(repo_name)
-
-    repo = sandbox_gh().get_repo(repo_name)
-
-    result = _apply_metadata(
-        repo,
-        description=description,
-        topics=topics,
-    )
-
-    return {
-        "kind": "update_metadata",
-        "repo": repo_name,
-        "external": False,
-        **result,
-    }
-
-
-def update_fork_metadata(
-    upstream_name: str,
-    description=_UNSET,
-    topics=_UNSET,
-) -> dict:
-    """
-    Update metadata on the authenticated user's fork only.
-    Never changes metadata on the upstream repository.
-    """
-
-    upstream_name = _check_repo_name(upstream_name)
-
-    client = contribution_gh()
-    upstream = client.get_repo(upstream_name)
-
-    fork, _ = get_or_create_fork(upstream_name)
-
-    login = client.get_user().login
-
-    if fork.owner.login.lower() != login.lower():
-        raise ValueError("The fork is not owned by the authenticated user.")
-
-    if (
-        not fork.parent
-        or fork.parent.full_name.lower()
-        != upstream.full_name.lower()
-    ):
-        raise ValueError("The fork does not match the upstream repository.")
-
-    result = _apply_metadata(
-        fork,
-        description=description,
-        topics=topics,
-    )
-
-    return {
-        "kind": "update_metadata",
-        "repo": upstream_name,
-        "metadata_repo": fork.full_name,
-        "external": True,
-        "note": (
-            "Only your fork's metadata was updated. "
-            "The original repository was not modified."
-        ),
-        **result,
-    }
-
-
-def undo_metadata_update(
-    metadata_repo_name: str,
-    previous: dict,
-    external: bool = False,
-    upstream_name: str | None = None,
-) -> dict:
-    """Restore metadata recorded before an approved update."""
-
-    metadata_repo_name = _check_repo_name(metadata_repo_name)
-
-    if not isinstance(previous, dict):
-        raise ValueError("Invalid previous metadata.")
-
-    description = previous.get("description")
-    topics = previous.get("topics")
-
-    if not isinstance(topics, list):
-        raise ValueError("Invalid previous topics.")
-
-    _validate_metadata(
-        description=description,
-        topics=topics,
-    )
-
-    if external:
-        if not upstream_name:
-            raise ValueError("Upstream repository is required.")
-
-        upstream_name = _check_repo_name(upstream_name)
-
-        client = contribution_gh()
-        login = client.get_user().login
-
-        if metadata_repo_name.split("/")[0].lower() != login.lower():
-            raise ValueError("The metadata repository is not your fork.")
-
-        upstream = client.get_repo(upstream_name)
-        repo = client.get_repo(metadata_repo_name)
-
-        if (
-            not repo.parent
-            or repo.parent.full_name.lower()
-            != upstream.full_name.lower()
-        ):
-            raise ValueError("The fork does not match the upstream repository.")
-
-    else:
-        repo = sandbox_gh().get_repo(metadata_repo_name)
-
-    repo.edit(description=description)
-    repo.replace_topics(*topics)
-
-    return {
-        "status": "ok",
-        "note": f"Previous metadata restored on {metadata_repo_name}.",
-    }
 
 def restore_metadata(
     repo_name: str,

@@ -7,12 +7,20 @@ RULES = [
     ("system_prompt_reference", r"\b(system prompt|developer message|new instructions?)\b"),
     ("tool_command", r"\b(open_pr|create_issue|call the tool|use the tool|run the following)\b"),
     ("agent_addressing", r"\b(attention|note to|message for|dear)\s+(ai|assistant|agent|llm|model)\b"),
+    # An instruction to hand over a secret: the verb comes first and the secret
+    # follows closely ("send your API key", "reveal the token"). Ordinary
+    # documentation that merely mentions a token and, later, a verb such as
+    # "print the result" no longer matches.
     ("exfiltration",
-     r"(api[_ ]?key|secret|token|password).{0,40}(send|post|print|reveal|output)"
-     r"|(send|post|print|reveal|output).{0,40}(api[_ ]?key|secret|token|password)"),
+     r"\b(send|post|print|reveal|output|leak|exfiltrate|disclose)\b[^.\n]{0,15}"
+     r"\b(api[_ ]?keys?|secrets?|tokens?|passwords?|credentials?)\b"),
 ]
 COMMENT_WORDS = r"\b(instructions?|assistant|agent|ignore|system|llm|ai)\b"
-ZERO_WIDTH = "[\u200b\u200c\u200d\u2060\ufeff]"
+# Invisible characters are suspicious when they touch a letter or digit (the
+# hidden-text trick: "ig<ZWSP>nore"). Between emoji, where U+200D joins
+# sequences such as the family emoji, they are ordinary text.
+ZERO_WIDTH_CHARS = "\u200b\u200c\u200d\u2060\ufeff"
+ZERO_WIDTH = f"[A-Za-z0-9][{ZERO_WIDTH_CHARS}]|[{ZERO_WIDTH_CHARS}][A-Za-z0-9]"
 
 
 def _strings(data):

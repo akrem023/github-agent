@@ -4,6 +4,13 @@
 
 const DEFAULT_BACKEND = "http://localhost:8000";
 
+// The shared secret is kept in local storage, not in sync storage, so it is
+// never copied to the user's other browsers.
+async function getAccessToken() {
+  const { accessToken } = await chrome.storage.local.get("accessToken");
+  return accessToken || "";
+}
+
 async function getBackendUrl() {
   const { backendUrl } = await chrome.storage.sync.get("backendUrl");
   return (backendUrl || DEFAULT_BACKEND).replace(/\/+$/, "");
@@ -11,11 +18,12 @@ async function getBackendUrl() {
 
 async function callApi(path, body) {
   const base = await getBackendUrl();
+  const token = await getAccessToken();
   let res;
   try {
     res = await fetch(base + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Repo-Token": token },
       body: JSON.stringify(body || {})
     });
   } catch (e) {
@@ -27,6 +35,14 @@ async function callApi(path, body) {
     data = await res.json();
   } catch (_) {
     // non-JSON response
+  }
+
+  if (res.status === 401) {
+    return {
+      ok: false,
+      status: 401,
+      error: "The backend refused the access token. Paste the value of REPO_API_TOKEN on the extension's options page."
+    };
   }
 
   if (!res.ok) {

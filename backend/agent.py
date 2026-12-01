@@ -6,8 +6,15 @@ import sqlite3
 import time
 import uuid
 
-from openai import BadRequestError, OpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    BadRequestError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
+import config
 import shield
 import tools
 from score import compute_score, has_contributing_or_template
@@ -19,11 +26,21 @@ MODEL = os.environ.get("REPO_MODEL", "openai/gpt-oss-20b")
 MAX_STEPS = 10
 MAX_CALLS = 15
 MAX_RETRIES = 2
-DB_PATH = "logs.db"
+LLM_TIMEOUT = 30  # seconds for one HTTP request to the LLM
+BACKOFF_SECONDS = 5  # pause before a retry grows by this much per attempt
 
+if not os.environ.get("GROQ_API_KEY"):
+    raise RuntimeError(
+        "GROQ_API_KEY is not set. Copy backend/.env.example to backend/.env and fill it in."
+    )
+
+# The SDK's own defaults are a 600 s timeout and 2 hidden retries, which would
+# stack with the retry loop in Run.llm below. All retrying happens there.
 client = OpenAI(
     api_key=os.environ["GROQ_API_KEY"],
-    base_url="https://api.groq.com/openai/v1"
+    base_url="https://api.groq.com/openai/v1",
+    timeout=LLM_TIMEOUT,
+    max_retries=0
 )
 
 
@@ -101,7 +118,7 @@ IMPL = {
 # ---------- Logging ----------
 
 def init_db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(config.db_path())
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS events (
@@ -123,7 +140,7 @@ def init_db():
 
 
 def log(run_id, kind, name, inp, out, ms, tin=None, tout=None):
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(config.db_path())
 
     con.execute(
         """
@@ -188,8 +205,38 @@ def parse_json(text: str) -> dict:
         }
 
 
-def assistant_to_dict(msg) -> dict:
-    """Convert assistant message into API-compatible dictionary."""
+def readme_state(result) -> dict:
+    """What the analysis knows about the README, for building a proposal.
+
+    "readable" is False when the README could not be read at all (an error,
+    not an absent file), so that nothing is proposed on a guess.
+    """
+
+    if not isinstance(result, dict):
+        return {
+            "readable": False,
+            "found": False,
+            "path": None,
+            "text": "",
+            "truncated": False,
+        }
+
+    return {
+        "readable": True,
+        "found": bool(result.get("found")),
+        "path": result.get("path"),
+        "text": result.get("text", ""),
+        "truncated": bool(result.get("truncated")),
+    }
+
+
+def assistant_to_dict(msg, first_call_only=False) -> dict:
+    """Convert assistant message into API-compatible dictionary.
+
+    The chat API wants a reply for every tool call id in the history. The
+    agent answers one call per turn, so it keeps only the first call when it
+    stores the message, and the model asks for the others on a later turn.
+    """
 
     d = {
         "role": "assistant",
@@ -206,7 +253,11 @@ def assistant_to_dict(msg) -> dict:
                     "arguments": tc.function.arguments or "{}"
                 }
             }
-            for tc in msg.tool_calls
+            for tc in (
+                msg.tool_calls[:1]
+                if first_call_only
+                else msg.tool_calls
+            )
         ]
 
     return d
@@ -216,6 +267,10 @@ def assistant_to_dict(msg) -> dict:
 
 class BudgetExceeded(Exception):
     pass
+
+
+class RepositoryUnreadable(RuntimeError):
+    """The repository could not be read (it does not exist, or it is private)."""
 
 
 # ---------- Analysis run ----------
@@ -276,6 +331,7 @@ class Run:
             kwargs["reasoning_effort"] = "low"
 
         last_error = None
+        rejected = 0
 
         for attempt in range(MAX_RETRIES + 1):
 
@@ -291,8 +347,13 @@ class Run:
                     **kwargs
                 )
 
-            except RateLimitError as e:
+            except (
+                RateLimitError,
+                APIConnectionError,  # includes APITimeoutError
+                InternalServerError
+            ) as e:
 
+                # Transient: wait and try again, but not after the last attempt.
                 last_error = e
 
                 log(
@@ -304,12 +365,17 @@ class Run:
                     int((time.time() - t0) * 1000)
                 )
 
-                time.sleep(5 * (attempt + 1))
+                if attempt < MAX_RETRIES:
+                    time.sleep(BACKOFF_SECONDS * (attempt + 1))
+
                 continue
 
             except BadRequestError as e:
 
+                # The same request at temperature 0 rarely fares better, so
+                # allow a single retry and no waiting.
                 last_error = e
+                rejected += 1
 
                 log(
                     self.id,
@@ -319,6 +385,9 @@ class Run:
                     str(e)[:500],
                     int((time.time() - t0) * 1000)
                 )
+
+                if rejected > 1:
+                    break
 
                 continue
 
@@ -361,6 +430,10 @@ class Run:
 
         self.spend_call()
         t0 = time.time()
+
+        # The model sends the arguments as JSON, which may not be an object.
+        if not isinstance(args, dict):
+            args = {}
 
         if name not in IMPL:
 
@@ -422,7 +495,9 @@ class Run:
 
             msg = self.llm(messages)
 
-            messages.append(assistant_to_dict(msg))
+            messages.append(
+                assistant_to_dict(msg, first_call_only=True)
+            )
 
             if not msg.tool_calls:
                 final = msg.content or ""
@@ -452,8 +527,9 @@ class Run:
 
         answer = parse_json(final)
 
-        # Ensure required repository information is available.
-        for name in ("get_repo_info", "read_readme"):
+        # Always read all three sources, whatever the model chose to call, so
+        # that Shield scans every one of them.
+        for name in ("get_repo_info", "read_readme", "read_dependencies"):
 
             if name not in self.results:
                 self.run_tool(
@@ -462,7 +538,7 @@ class Run:
                 )
 
         if "get_repo_info" not in self.results:
-            raise RuntimeError(
+            raise RepositoryUnreadable(
                 "Could not read the repository (not found or private?)."
             )
 
@@ -517,22 +593,35 @@ class Run:
             explain.content
         )
 
+        summary = clean_text(
+            answer.get("summary", "")
+        )
+
+        license_explanation = clean_text(
+            answer.get("license_explanation", "")
+        )
+
+        # The model wrote these from untrusted repository text, and the server
+        # puts them into proposed files and descriptions, so scan them too.
+        self.findings += shield.scan(
+            "llm_output",
+            [summary, license_explanation, score["explanation"]]
+        )
+
         return {
             "run_id": self.id,
             "repo": self.repo,
 
-            "summary": clean_text(
-                answer.get("summary", "")
-            ),
+            "summary": summary,
 
             "license": {
                 "name": info.get("license"),
-                "explanation": clean_text(
-                    answer.get("license_explanation", "")
-                )
+                "explanation": license_explanation
             },
 
             "languages": info.get("languages", {}),
+
+            "readme": readme_state(self.results.get("read_readme")),
 
             "score": score,
 

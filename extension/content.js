@@ -475,6 +475,20 @@
       min-height: 70px;
     }
 
+    .current-file {
+      background: #f6f8fa;
+      margin-top: 4px;
+    }
+
+    details.current {
+      margin: 8px 0;
+    }
+
+    details.current summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+
     .license-editor {
       min-height: 260px;
       max-height: 420px;
@@ -519,6 +533,7 @@
         color: #e6edf3;
       }
       .license-meta { border-color: #30363d; }
+      .current-file { background: #0d1117; }
     }
 
     a { color: #0969da; }
@@ -919,6 +934,489 @@
   // -----------------------------------------------------------
   // Proposal rendering
   // -----------------------------------------------------------
+  //
+  // renderProposal() draws what every proposal has in common: the
+  // header, the notes, the Reject and Approve buttons, and what happens
+  // after Approve is pressed. What belongs to one kind of proposal (the
+  // license picker, the file editor, the description editor, the topics
+  // editor) is built by one function per kind. Each returns the same
+  // "section" object:
+  //
+  //   controls        form controls to lock while the approval runs
+  //   editors         editors to remove once the approval succeeded
+  //   startsDisabled  Approve stays disabled until the section enables it
+  //   startTitle      the tooltip that explains why
+  //   attach(button)  called once the Approve button exists
+  //   blocksApproval()  true while Approve must stay disabled
+  //   collect()       returns { error } or { fields, confirmation }:
+  //                   the request fields to add and the question to ask
+
+  function buildNoSection() {
+    return {
+      controls: [],
+      editors: [],
+      startsDisabled: false,
+      startTitle: "",
+      attach() {},
+      blocksApproval: () => false,
+      collect: () => ({ fields: {}, confirmation: "" })
+    };
+  }
+
+  function buildLicenseSection(ctx) {
+    const { card, runId, proposal, canWrite, writesBlocked } = ctx;
+
+    card.appendChild(
+      el("p", {
+        cls: "muted",
+        text: "No license was detected. Choose a license, review " +
+          "its complete official text, and approve it. The license " +
+          "will be added as LICENSE through a pull request."
+      })
+    );
+
+    const options = proposal.license_options || {};
+
+    const licenseSelect = el("select", {
+      cls: "field",
+      attrs: { "aria-label": "Choose a license" }
+    });
+
+    for (const [key, option] of Object.entries(options)) {
+      const normalizedKey = getLicenseOptionKey(option, key);
+
+      licenseSelect.appendChild(
+        el("option", {
+          text: getLicenseOptionName(option, key),
+          attrs: { value: normalizedKey }
+        })
+      );
+    }
+
+    card.appendChild(
+      el("label", {
+        cls: "field-label",
+        text: "License"
+      })
+    );
+    card.appendChild(licenseSelect);
+
+    const copyrightInput = el("input", {
+      cls: "field",
+      attrs: {
+        type: "text",
+        maxlength: "120",
+        placeholder: "Your name or organization",
+        "aria-label": "Copyright holder"
+      }
+    });
+
+    card.appendChild(
+      el("label", {
+        cls: "field-label",
+        text: "Copyright holder"
+      })
+    );
+    card.appendChild(copyrightInput);
+
+    const yearInput = el("input", {
+      cls: "field",
+      attrs: {
+        type: "number",
+        min: "1970",
+        max: "2100",
+        "aria-label": "Copyright year"
+      }
+    });
+
+    yearInput.value = String(new Date().getFullYear());
+
+    card.appendChild(
+      el("label", {
+        cls: "field-label",
+        text: "Copyright year"
+      })
+    );
+    card.appendChild(yearInput);
+
+    card.appendChild(
+      el("p", {
+        cls: "muted",
+        text: "Choose the license carefully. This is a legal document. " +
+          "R.E.P.O. does not choose legal terms on your behalf."
+      })
+    );
+
+    const previewContainer = el("div");
+
+    const previewButton = el("button", {
+      cls: "action undo",
+      text: "Preview license",
+      attrs: { type: "button" }
+    });
+
+    card.appendChild(previewButton);
+    card.appendChild(previewContainer);
+
+    // The preview the reviewer last looked at. Approval sends exactly this.
+    let approvedLicensePreview = null;
+
+    return {
+      controls: [licenseSelect, copyrightInput, yearInput, previewButton],
+      editors: [],
+      startsDisabled: true,
+      startTitle: "Preview the complete official license before approving.",
+      blocksApproval: () => !approvedLicensePreview,
+
+      attach(approveButton) {
+        previewButton.addEventListener("click", async () => {
+          if (writesBlocked || !canWrite) return;
+
+          const licenseKey = licenseSelect.value;
+          const copyrightHolder = copyrightInput.value.trim();
+          const year = yearInput.value.trim();
+
+          if (!licenseKey) {
+            showError("Choose a license first.", card);
+            return;
+          }
+
+          if (!copyrightHolder) {
+            showError(
+              "Enter the copyright holder before previewing.",
+              card
+            );
+            return;
+          }
+
+          if (
+            copyrightHolder.length > 120 ||
+            /[\r\n]/.test(copyrightHolder)
+          ) {
+            showError(
+              "The copyright holder must be 1–120 characters on one line.",
+              card
+            );
+            return;
+          }
+
+          const numericYear = Number(year);
+
+          if (
+            !Number.isInteger(numericYear) ||
+            numericYear < 1970 ||
+            numericYear > 2100
+          ) {
+            showError(
+              "Enter a valid copyright year between 1970 and 2100.",
+              card
+            );
+            return;
+          }
+
+          approvedLicensePreview = null;
+          approveButton.disabled = true;
+
+          approvedLicensePreview = await previewLicense(
+            runId,
+            proposal,
+            licenseKey,
+            copyrightHolder,
+            numericYear,
+            previewButton,
+            approveButton,
+            previewContainer,
+            card
+          );
+        });
+
+        // Any change to license selection or copyright information
+        // invalidates the previous preview.
+        const invalidatePreview = () => {
+          approvedLicensePreview = null;
+          approveButton.disabled = true;
+          previewContainer.replaceChildren();
+        };
+
+        licenseSelect.addEventListener("change", invalidatePreview);
+        copyrightInput.addEventListener("input", invalidatePreview);
+        yearInput.addEventListener("input", invalidatePreview);
+      },
+
+      collect() {
+        // License approval uses the exact latest preview.
+        if (!approvedLicensePreview) {
+          return { error: "Preview the complete license before approving it." };
+        }
+
+        // Do not send the preview's hash as diff_hash. The backend
+        // independently verifies the submitted file_content against the
+        // content_hash stored during /license-preview.
+        return {
+          fields: {
+            license_key: approvedLicensePreview.licenseKey,
+            file_content: approvedLicensePreview.fileContent
+          },
+          confirmation:
+            `Approve ${approvedLicensePreview.name} and create a pull request adding LICENSE?`
+        };
+      }
+    };
+  }
+
+  function buildFileSection(ctx) {
+    const { card, proposal } = ctx;
+
+    let contentEditor = null;
+
+    if (typeof proposal.file_content === "string") {
+      const filePath = proposal.file_path || "the proposed file";
+
+      // The file as it is now, read only, so the reviewer can see what the
+      // proposal keeps and what it adds.
+      if (
+        typeof proposal.current_content === "string" &&
+        proposal.current_content.length > 0
+      ) {
+        const currentView = el("textarea", {
+          cls: "editor current-file",
+          attrs: {
+            rows: "10",
+            readonly: "",
+            spellcheck: "false",
+            "aria-label": `Current ${filePath} content, read only`
+          }
+        });
+
+        currentView.value = proposal.current_content;
+
+        card.appendChild(
+          el("details", { cls: "current", attrs: { open: "" } }, [
+            el("summary", { text: `Current ${filePath} (read only)` }),
+            currentView
+          ])
+        );
+      } else if (proposal.current_content === "") {
+        card.appendChild(
+          el("p", {
+            cls: "muted",
+            text: `The current ${filePath} is empty.`
+          })
+        );
+      } else if (proposal.current_content === null) {
+        card.appendChild(
+          el("p", {
+            cls: "muted",
+            text: `${filePath} does not exist yet. Approving creates it.`
+          })
+        );
+      }
+
+      card.appendChild(
+        el("p", {
+          cls: "muted",
+          text: `Review and edit ${filePath} before approving.`
+        })
+      );
+
+      contentEditor = el("textarea", {
+        cls: "editor",
+        attrs: {
+          rows: "18",
+          spellcheck: "false",
+          "aria-label": `Edit proposed ${proposal.file_path || "file"} content`
+        }
+      });
+
+      contentEditor.value = proposal.file_content;
+      card.appendChild(contentEditor);
+    }
+
+    return {
+      controls: contentEditor ? [contentEditor] : [],
+      editors: contentEditor ? [contentEditor] : [],
+      startsDisabled: false,
+      startTitle: "",
+      attach() {},
+      blocksApproval: () => false,
+
+      collect() {
+        const approvedContent = contentEditor
+          ? contentEditor.value
+          : proposal.file_content;
+
+        if (
+          typeof approvedContent !== "string" ||
+          !approvedContent.trim()
+        ) {
+          return { error: "The file content cannot be empty." };
+        }
+
+        if (approvedContent.length > MAX_FILE_CHARS) {
+          return {
+            error:
+              `The file content exceeds the ${MAX_FILE_CHARS.toLocaleString()}-character limit.`
+          };
+        }
+
+        return {
+          fields: { file_content: approvedContent },
+          confirmation:
+            `Approve this change and create a pull request for ${proposal.file_path}?`
+        };
+      }
+    };
+  }
+
+  function buildDescriptionSection(ctx) {
+    const { card, proposal, isExternal } = ctx;
+
+    card.appendChild(
+      el("p", {
+        cls: "muted",
+        text: isExternal
+          ? "This updates the description of your fork, not the original repository."
+          : "Review or edit the repository description before approving."
+      })
+    );
+
+    const descriptionEditor = el("textarea", {
+      cls: "editor metadata-editor",
+      attrs: {
+        rows: "3",
+        maxlength: "350",
+        spellcheck: "true",
+        "aria-label": "Repository description"
+      }
+    });
+
+    descriptionEditor.value =
+      proposal.suggested_description || proposal.body || "";
+
+    card.appendChild(descriptionEditor);
+    card.appendChild(
+      el("div", {
+        cls: "muted",
+        text: "Maximum 350 characters."
+      })
+    );
+
+    return {
+      controls: [descriptionEditor],
+      editors: [descriptionEditor],
+      startsDisabled: false,
+      startTitle: "",
+      attach() {},
+      blocksApproval: () => false,
+
+      collect() {
+        const description = descriptionEditor.value.trim();
+
+        if (!description) {
+          return { error: "The repository description cannot be empty." };
+        }
+
+        if (description.length > 350) {
+          return { error: "The description cannot exceed 350 characters." };
+        }
+
+        return {
+          fields: { description },
+          confirmation: isExternal
+            ? "Approve this change and update the description of your fork?"
+            : "Approve this change and update the repository description?"
+        };
+      }
+    };
+  }
+
+  function buildTopicsSection(ctx) {
+    const { card, proposal, isExternal } = ctx;
+
+    card.appendChild(
+      el("p", {
+        cls: "muted",
+        text: isExternal
+          ? "These topics will be applied to your fork only, not the original repository."
+          : "Edit the suggested topics. Separate topics with commas."
+      })
+    );
+
+    const topicsEditor = el("textarea", {
+      cls: "editor metadata-editor",
+      attrs: {
+        rows: "3",
+        spellcheck: "false",
+        "aria-label": "Repository topics"
+      }
+    });
+
+    topicsEditor.value = (
+      proposal.suggested_topics || []
+    ).join(", ");
+
+    card.appendChild(topicsEditor);
+    card.appendChild(
+      el("div", {
+        cls: "muted",
+        text: "Maximum 20 topics. Use letters, numbers, and hyphens."
+      })
+    );
+
+    return {
+      controls: [topicsEditor],
+      editors: [topicsEditor],
+      startsDisabled: false,
+      startTitle: "",
+      attach() {},
+      blocksApproval: () => false,
+
+      collect() {
+        const topics = topicsEditor.value
+          .split(",")
+          .map((topic) => topic.trim().toLowerCase())
+          .filter(Boolean);
+
+        const uniqueTopics = [...new Set(topics)];
+
+        if (uniqueTopics.length > 20) {
+          return { error: "A maximum of 20 topics is allowed." };
+        }
+
+        const invalidTopic = uniqueTopics.find(
+          (topic) => !/^[a-z0-9][a-z0-9-]{0,49}$/.test(topic)
+        );
+
+        if (invalidTopic) {
+          return {
+            error:
+              `Invalid topic: ${invalidTopic}. Use lowercase letters, numbers, and hyphens.`
+          };
+        }
+
+        return {
+          fields: { topics: uniqueTopics },
+          confirmation: isExternal
+            ? "Approve this change and update topics on your fork?"
+            : "Approve this change and update the repository topics?"
+        };
+      }
+    };
+  }
+
+  // A Map, not an object: a kind sent by the backend must never be able
+  // to reach an inherited property such as "constructor".
+  const SECTION_BUILDERS = new Map([
+    ["add_license", buildLicenseSection],
+    ["open_pr", buildFileSection],
+    ["update_description", buildDescriptionSection],
+    ["update_topics", buildTopicsSection]
+  ]);
+
+  function buildSection(kind, ctx) {
+    const build = SECTION_BUILDERS.get(kind);
+    return build ? build(ctx) : buildNoSection();
+  }
 
   function renderProposal(
     runId,
@@ -929,25 +1427,8 @@
   ) {
     const kind = proposal.kind;
 
-    const isFileChange = kind === "open_pr";
-    const isLicense = kind === "add_license";
-    const isDescription = kind === "update_description";
-    const isTopics = kind === "update_topics";
-
     const executable = isExecutable(kind);
     const card = el("div", { cls: "card" });
-
-    let contentEditor = null;
-    let descriptionEditor = null;
-    let topicsEditor = null;
-
-    let licenseSelect = null;
-    let copyrightInput = null;
-    let yearInput = null;
-    let previewContainer = null;
-    let previewButton = null;
-
-    let approvedLicensePreview = null;
 
     card.appendChild(
       el("span", {
@@ -971,252 +1452,14 @@
       );
     }
 
-    // License proposal.
-    if (isLicense) {
-      card.appendChild(
-        el("p", {
-          cls: "muted",
-          text: "No license was detected. Choose a license, review " +
-            "its complete official text, and approve it. The license " +
-            "will be added as LICENSE through a pull request."
-        })
-      );
-
-      const options = proposal.license_options || {};
-
-      licenseSelect = el("select", {
-        cls: "field",
-        attrs: { "aria-label": "Choose a license" }
-      });
-
-      for (const [key, option] of Object.entries(options)) {
-        const normalizedKey = getLicenseOptionKey(option, key);
-
-        licenseSelect.appendChild(
-          el("option", {
-            text: getLicenseOptionName(option, key),
-            attrs: { value: normalizedKey }
-          })
-        );
-      }
-
-      card.appendChild(
-        el("label", {
-          cls: "field-label",
-          text: "License"
-        })
-      );
-      card.appendChild(licenseSelect);
-
-      copyrightInput = el("input", {
-        cls: "field",
-        attrs: {
-          type: "text",
-          maxlength: "120",
-          placeholder: "Your name or organization",
-          "aria-label": "Copyright holder"
-        }
-      });
-
-      card.appendChild(
-        el("label", {
-          cls: "field-label",
-          text: "Copyright holder"
-        })
-      );
-      card.appendChild(copyrightInput);
-
-      yearInput = el("input", {
-        cls: "field",
-        attrs: {
-          type: "number",
-          min: "1970",
-          max: "2100",
-          "aria-label": "Copyright year"
-        }
-      });
-
-      yearInput.value = String(new Date().getFullYear());
-
-      card.appendChild(
-        el("label", {
-          cls: "field-label",
-          text: "Copyright year"
-        })
-      );
-      card.appendChild(yearInput);
-
-      card.appendChild(
-        el("p", {
-          cls: "muted",
-          text: "Choose the license carefully. This is a legal document. " +
-            "R.E.P.O. does not choose legal terms on your behalf."
-        })
-      );
-
-      previewContainer = el("div");
-
-      previewButton = el("button", {
-        cls: "action undo",
-        text: "Preview license",
-        attrs: { type: "button" }
-      });
-
-      previewButton.addEventListener("click", async () => {
-        if (writesBlocked || !canWrite) return;
-
-        const licenseKey = licenseSelect.value;
-        const copyrightHolder = copyrightInput.value.trim();
-        const year = yearInput.value.trim();
-
-        if (!licenseKey) {
-          showError("Choose a license first.", card);
-          return;
-        }
-
-        if (!copyrightHolder) {
-          showError(
-            "Enter the copyright holder before previewing.",
-            card
-          );
-          return;
-        }
-
-        if (
-          copyrightHolder.length > 120 ||
-          /[\r\n]/.test(copyrightHolder)
-        ) {
-          showError(
-            "The copyright holder must be 1–120 characters on one line.",
-            card
-          );
-          return;
-        }
-
-        const numericYear = Number(year);
-
-        if (
-          !Number.isInteger(numericYear) ||
-          numericYear < 1970 ||
-          numericYear > 2100
-        ) {
-          showError(
-            "Enter a valid copyright year between 1970 and 2100.",
-            card
-          );
-          return;
-        }
-
-        approvedLicensePreview = null;
-        approveButton.disabled = true;
-
-        approvedLicensePreview = await previewLicense(
-          runId,
-          proposal,
-          licenseKey,
-          copyrightHolder,
-          numericYear,
-          previewButton,
-          approveButton,
-          previewContainer,
-          card
-        );
-      });
-
-      card.appendChild(previewButton);
-      card.appendChild(previewContainer);
-    }
-
-    // Ordinary file proposal.
-    if (
-      isFileChange &&
-      typeof proposal.file_content === "string"
-    ) {
-      card.appendChild(
-        el("p", {
-          cls: "muted",
-          text: `Review and edit ${proposal.file_path || "the proposed file"} before approving.`
-        })
-      );
-
-      contentEditor = el("textarea", {
-        cls: "editor",
-        attrs: {
-          rows: "18",
-          spellcheck: "false",
-          "aria-label": `Edit proposed ${proposal.file_path || "file"} content`
-        }
-      });
-
-      contentEditor.value = proposal.file_content;
-      card.appendChild(contentEditor);
-    }
-
-    // Description editor.
-    if (isDescription) {
-      card.appendChild(
-        el("p", {
-          cls: "muted",
-          text: isExternal
-            ? "This updates the description of your fork, not the original repository."
-            : "Review or edit the repository description before approving."
-        })
-      );
-
-      descriptionEditor = el("textarea", {
-        cls: "editor metadata-editor",
-        attrs: {
-          rows: "3",
-          maxlength: "350",
-          spellcheck: "true",
-          "aria-label": "Repository description"
-        }
-      });
-
-      descriptionEditor.value =
-        proposal.suggested_description || proposal.body || "";
-
-      card.appendChild(descriptionEditor);
-      card.appendChild(
-        el("div", {
-          cls: "muted",
-          text: "Maximum 350 characters."
-        })
-      );
-    }
-
-    // Topics editor.
-    if (isTopics) {
-      card.appendChild(
-        el("p", {
-          cls: "muted",
-          text: isExternal
-            ? "These topics will be applied to your fork only, not the original repository."
-            : "Edit the suggested topics. Separate topics with commas."
-        })
-      );
-
-      topicsEditor = el("textarea", {
-        cls: "editor metadata-editor",
-        attrs: {
-          rows: "3",
-          spellcheck: "false",
-          "aria-label": "Repository topics"
-        }
-      });
-
-      topicsEditor.value = (
-        proposal.suggested_topics || []
-      ).join(", ");
-
-      card.appendChild(topicsEditor);
-      card.appendChild(
-        el("div", {
-          cls: "muted",
-          text: "Maximum 20 topics. Use letters, numbers, and hyphens."
-        })
-      );
-    }
+    const section = buildSection(kind, {
+      card,
+      runId,
+      proposal,
+      canWrite,
+      writesBlocked,
+      isExternal
+    });
 
     if (!executable) {
       card.appendChild(
@@ -1265,7 +1508,7 @@
       Boolean(canWrite) &&
       !writesBlocked;
 
-    approveButton.disabled = !canApprove || isLicense;
+    approveButton.disabled = !canApprove || section.startsDisabled;
 
     if (!executable) {
       approveButton.title =
@@ -1274,24 +1517,15 @@
       approveButton.title = "Writing actions are blocked.";
     } else if (!canWrite) {
       approveButton.title = "Writing is not enabled.";
-    } else if (isLicense) {
-      approveButton.title =
-        "Preview the complete official license before approving.";
+    } else if (section.startTitle) {
+      approveButton.title = section.startTitle;
     }
 
-    // Any change to license selection or copyright information
-    // invalidates the previous preview.
-    if (isLicense) {
-      const invalidatePreview = () => {
-        approvedLicensePreview = null;
-        approveButton.disabled = true;
-        previewContainer.replaceChildren();
-      };
+    section.attach(approveButton);
 
-      licenseSelect.addEventListener("change", invalidatePreview);
-      copyrightInput.addEventListener("input", invalidatePreview);
-      yearInput.addEventListener("input", invalidatePreview);
-    }
+    const lockControls = (locked) => {
+      for (const control of section.controls) control.disabled = locked;
+    };
 
     approveButton.addEventListener("click", async () => {
       if (!canApprove || approveButton.disabled) return;
@@ -1305,133 +1539,21 @@
         diff_hash: proposal.diff_hash
       };
 
-      let confirmationMessage = "";
+      const collected = section.collect();
 
-      // License approval uses the exact latest preview.
-      if (isLicense) {
-        if (!approvedLicensePreview) {
-          showError(
-            "Preview the complete license before approving it.",
-            card
-          );
-          return;
-        }
-
-        requestBody.license_key =
-          approvedLicensePreview.licenseKey;
-
-        requestBody.file_content =
-          approvedLicensePreview.fileContent;
-
-        // Do not replace requestBody.diff_hash with the preview hash.
-        // The backend independently verifies the submitted file_content
-        // against the content_hash stored during /license-preview.
-
-        confirmationMessage =
-          `Approve ${approvedLicensePreview.name} and create a pull request adding LICENSE?`;
+      if (collected.error) {
+        showError(collected.error, card);
+        return;
       }
 
-      // File content.
-      if (isFileChange) {
-        const approvedContent = contentEditor
-          ? contentEditor.value
-          : proposal.file_content;
+      Object.assign(requestBody, collected.fields);
 
-        if (
-          typeof approvedContent !== "string" ||
-          !approvedContent.trim()
-        ) {
-          showError("The file content cannot be empty.", card);
-          return;
-        }
-
-        if (approvedContent.length > MAX_FILE_CHARS) {
-          showError(
-            `The file content exceeds the ${MAX_FILE_CHARS.toLocaleString()}-character limit.`,
-            card
-          );
-          return;
-        }
-
-        requestBody.file_content = approvedContent;
-
-        confirmationMessage =
-          `Approve this change and create a pull request for ${proposal.file_path}?`;
-      }
-
-      // Description.
-      if (isDescription) {
-        const description = descriptionEditor.value.trim();
-
-        if (!description) {
-          showError(
-            "The repository description cannot be empty.",
-            card
-          );
-          return;
-        }
-
-        if (description.length > 350) {
-          showError(
-            "The description cannot exceed 350 characters.",
-            card
-          );
-          return;
-        }
-
-        requestBody.description = description;
-
-        confirmationMessage = isExternal
-          ? "Approve this change and update the description of your fork?"
-          : "Approve this change and update the repository description?";
-      }
-
-      // Topics.
-      if (isTopics) {
-        const topics = topicsEditor.value
-          .split(",")
-          .map((topic) => topic.trim().toLowerCase())
-          .filter(Boolean);
-
-        const uniqueTopics = [...new Set(topics)];
-
-        if (uniqueTopics.length > 20) {
-          showError("A maximum of 20 topics is allowed.", card);
-          return;
-        }
-
-        const invalidTopic = uniqueTopics.find(
-          (topic) => !/^[a-z0-9][a-z0-9-]{0,49}$/.test(topic)
-        );
-
-        if (invalidTopic) {
-          showError(
-            `Invalid topic: ${invalidTopic}. Use lowercase letters, numbers, and hyphens.`,
-            card
-          );
-          return;
-        }
-
-        requestBody.topics = uniqueTopics;
-
-        confirmationMessage = isExternal
-          ? "Approve this change and update topics on your fork?"
-          : "Approve this change and update the repository topics?";
-      }
-
-      if (!confirm(confirmationMessage)) return;
+      if (!confirm(collected.confirmation)) return;
 
       approveButton.disabled = true;
       rejectButton.disabled = true;
       approveButton.textContent = "Processing...";
-
-      if (contentEditor) contentEditor.disabled = true;
-      if (descriptionEditor) descriptionEditor.disabled = true;
-      if (topicsEditor) topicsEditor.disabled = true;
-      if (licenseSelect) licenseSelect.disabled = true;
-      if (copyrightInput) copyrightInput.disabled = true;
-      if (yearInput) yearInput.disabled = true;
-      if (previewButton) previewButton.disabled = true;
+      lockControls(true);
 
       try {
         const response = await api("/approve", requestBody);
@@ -1448,9 +1570,7 @@
           );
         }
 
-        if (contentEditor) contentEditor.remove();
-        if (descriptionEditor) descriptionEditor.remove();
-        if (topicsEditor) topicsEditor.remove();
+        for (const editor of section.editors) editor.remove();
 
         approveButton.textContent = "Approved";
         renderDone(result, card, actions, kind);
@@ -1458,18 +1578,11 @@
       } catch (error) {
         approveButton.disabled = false;
         rejectButton.disabled = false;
-
-        if (contentEditor) contentEditor.disabled = false;
-        if (descriptionEditor) descriptionEditor.disabled = false;
-        if (topicsEditor) topicsEditor.disabled = false;
-        if (licenseSelect) licenseSelect.disabled = false;
-        if (copyrightInput) copyrightInput.disabled = false;
-        if (yearInput) yearInput.disabled = false;
-        if (previewButton) previewButton.disabled = false;
+        lockControls(false);
 
         approveButton.textContent = "Approve";
 
-        if (isLicense && !approvedLicensePreview) {
+        if (section.blocksApproval()) {
           approveButton.disabled = true;
         }
 
