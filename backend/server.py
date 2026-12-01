@@ -36,6 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import config
+import state
 import tools
 from agent import RepositoryUnreadable, run_agent
 
@@ -152,12 +153,16 @@ def require_token(x_repo_token: str | None = Header(default=None)):
         )
 
 
-RUNS: dict[str, dict] = {}
-ACTIONS: dict[str, dict] = {}
-IDEMPOTENCY: dict[str, str] = {}
+# A run is only useful while the user is reviewing it, so it expires. An
+# expired run must be analyzed again. Actions stay, so that Undo still works
+# after a restart.
+RUN_TTL_SECONDS = 24 * 60 * 60
 
-# State lives in memory (see the audit), so keep it bounded: when a store is
-# full the oldest entry is dropped. A dropped run must be analyzed again.
+RUNS = state.Store("runs", ttl=RUN_TTL_SECONDS)
+ACTIONS = state.Store("actions")
+IDEMPOTENCY = state.Store("idempotency")
+
+# The stores are bounded: when one is full the oldest entry is dropped.
 MAX_RUNS = 200
 MAX_ACTIONS = 1000
 
@@ -167,8 +172,10 @@ def remember(store: dict, key: str, value: dict, limit: int) -> None:
 
     store[key] = value
 
-    while len(store) > limit:
-        del store[next(iter(store))]
+    excess = len(store) - limit
+
+    for oldest in list(store)[:max(excess, 0)]:
+        del store[oldest]
 
 
 # Requests allowed per endpoint in a sliding window of seconds. The limits are
@@ -1124,6 +1131,8 @@ def license_preview(body: LicensePreviewIn):
         "name": template["name"],
     }
 
+    RUNS[body.run_id] = run
+
     return {
         "status": "ok",
         "license_key": body.license_key,
@@ -1572,8 +1581,17 @@ def _approve(body: ApproveIn):
     }
 
     remember(ACTIONS, action_id, action, MAX_ACTIONS)
+    remember(IDEMPOTENCY, key, action_id, MAX_ACTIONS)
 
-    IDEMPOTENCY[key] = action_id
+    logger.info(
+        "Approved %s on %s (run %s, proposal %s, action %s): %s",
+        kind,
+        repo,
+        body.run_id,
+        body.proposal_id,
+        action_id,
+        action.get("url") or "no URL",
+    )
 
     return action_response(
         action_id,
@@ -1718,6 +1736,14 @@ def _undo(body: UndoIn):
         )
 
     action["undone"] = True
+    ACTIONS[body.action_id] = action
+
+    logger.info(
+        "Undid %s on %s (action %s)",
+        proposal_kind,
+        repo,
+        body.action_id,
+    )
 
     return {
         "status": "ok",
