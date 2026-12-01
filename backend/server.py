@@ -6,6 +6,9 @@ R.E.P.O. backend.
 /license-preview -> retrieve and preview an official license
 /approve         -> execute one independently approved proposal
 /undo            -> undo a created PR, issue, or metadata change
+
+Every endpoint requires the shared secret REPO_API_TOKEN in the
+X-Repo-Token header.
 """
 
 from dotenv import load_dotenv
@@ -22,12 +25,22 @@ from datetime import date
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import tools
 from agent import run_agent
+
+API_TOKEN = os.environ.get("REPO_API_TOKEN", "").strip()
+
+if not API_TOKEN:
+    raise RuntimeError(
+        "REPO_API_TOKEN is not set. Generate one with "
+        "python -c \"import secrets; print(secrets.token_urlsafe(32))\", "
+        "put it in backend/.env, and paste the same value on the "
+        "extension's options page."
+    )
 
 
 SANDBOX_ORG = os.environ.get(
@@ -95,8 +108,20 @@ app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^chrome-extension://.*$",
     allow_methods=["POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Repo-Token"],
 )
+
+
+def require_token(x_repo_token: str | None = Header(default=None)):
+    """Refuse any request that does not carry the shared secret."""
+
+    supplied = (x_repo_token or "").encode("utf-8")
+
+    if not hmac.compare_digest(supplied, API_TOKEN.encode("utf-8")):
+        raise HTTPException(
+            401,
+            "Missing or invalid access token.",
+        )
 
 
 RUNS: dict[str, dict] = {}
@@ -678,7 +703,7 @@ def shield_for_extension(shield: dict) -> dict:
 # ANALYZE
 # =============================================================
 
-@app.post("/analyze")
+@app.post("/analyze", dependencies=[Depends(require_token)])
 def analyze(body: AnalyzeIn):
 
     try:
@@ -764,7 +789,7 @@ def analyze(body: AnalyzeIn):
 # LICENSE PREVIEW
 # =============================================================
 
-@app.post("/license-preview")
+@app.post("/license-preview", dependencies=[Depends(require_token)])
 def license_preview(body: LicensePreviewIn):
 
     run = RUNS.get(body.run_id)
@@ -871,7 +896,7 @@ def license_preview(body: LicensePreviewIn):
 # APPROVE
 # =============================================================
 
-@app.post("/approve")
+@app.post("/approve", dependencies=[Depends(require_token)])
 def approve(body: ApproveIn):
 
     run = RUNS.get(body.run_id)
@@ -1294,7 +1319,7 @@ def approve(body: ApproveIn):
 # UNDO
 # =============================================================
 
-@app.post("/undo")
+@app.post("/undo", dependencies=[Depends(require_token)])
 def undo(body: UndoIn):
 
     action = ACTIONS.get(body.action_id)

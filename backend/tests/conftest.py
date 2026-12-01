@@ -18,6 +18,7 @@ FAKE_ENV = {
     "GITHUB_SANDBOX_TOKEN": "test-sandbox-token",
     "GITHUB_CONTRIBUTION_TOKEN": "test-contribution-token",
     "SANDBOX_ORG": "test-sandbox-org",
+    "REPO_API_TOKEN": "test-api-token",
 }
 os.environ.update(FAKE_ENV)
 
@@ -95,11 +96,10 @@ def clean_state():
 
 @pytest.fixture
 def client():
-    from fastapi.testclient import TestClient
+    """A test client that carries the shared secret, like the extension does."""
+    from approval_support import authed_client
 
-    import server
-
-    return TestClient(server.app)
+    return authed_client()
 
 
 @pytest.fixture

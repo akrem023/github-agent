@@ -1,6 +1,16 @@
 """Helpers shared by the approve/undo tests and the known-defect tests."""
 
+from fastapi.testclient import TestClient
+
 import server
+
+AUTH = {"X-Repo-Token": "test-api-token"}
+
+
+def authed_client(**kwargs):
+    """A client that sends the shared secret on every request."""
+    return TestClient(server.app, headers=AUTH, **kwargs)
+
 
 SANDBOX_REPO = f"{server.SANDBOX_ORG}/no-license"
 EXTERNAL_REPO = "someone/their-project"

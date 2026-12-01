@@ -16,14 +16,13 @@ import threading
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 import agent
 import score
 import server
 import shield
 import tools
-from approval_support import approve, proposal, store_run
+from approval_support import approve, authed_client, proposal, store_run
 
 
 def defect(finding, text):
@@ -98,7 +97,7 @@ def test_concurrent_approvals_write_only_once(gh, monkeypatch):
     monkeypatch.setattr(tools, "open_pr", slow_open_pr)
 
     def worker():
-        local = TestClient(server.app)
+        local = authed_client()
         barrier.wait()
         approve(local, p)
 
@@ -129,7 +128,7 @@ def test_run_tool_survives_arguments_that_are_not_an_object(agent_db, bad_args):
 def test_a_non_ascii_diff_hash_is_a_clean_rejection(gh):
     p = proposal()
     store_run(p)
-    quiet = TestClient(server.app, raise_server_exceptions=False)
+    quiet = authed_client(raise_server_exceptions=False)
 
     r = quiet.post("/approve", json={"run_id": "run1", "proposal_id": "p1",
                                      "diff_hash": "é"})

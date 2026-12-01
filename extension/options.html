@@ -17,6 +17,9 @@
   <label for="backendUrl">Backend URL</label>
   <input id="backendUrl" type="url" placeholder="http://localhost:8000">
   <div class="hint">Where the agent API runs. Localhost works out of the box. For any other host, add it to host_permissions in manifest.json.</div>
+  <label for="accessToken" style="margin-top:16px">Access token</label>
+  <input id="accessToken" type="password" autocomplete="off" placeholder="value of REPO_API_TOKEN">
+  <div class="hint">The shared secret from backend/.env. It stays in this browser and is sent only to the backend URL above.</div>
   <button id="save">Save</button><span id="status"></span>
   <script src="options.js"></script>
 </body>
