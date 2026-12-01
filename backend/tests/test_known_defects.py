@@ -137,7 +137,6 @@ def test_run_tool_survives_arguments_that_are_not_an_object(agent_db, bad_args):
 # ---------------------------------------------------------------- F-18
 
 
-@defect("F-18", "a non-ASCII diff_hash makes hmac.compare_digest raise, giving a 500")
 def test_a_non_ascii_diff_hash_is_a_clean_rejection(gh):
     p = proposal()
     store_run(p)
@@ -146,7 +145,7 @@ def test_a_non_ascii_diff_hash_is_a_clean_rejection(gh):
     r = quiet.post("/approve", json={"run_id": "run1", "proposal_id": "p1",
                                      "diff_hash": "é"})
 
-    assert r.status_code in {409, 422}
+    assert r.status_code == 409
     assert gh.calls == []
 
 

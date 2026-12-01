@@ -1052,9 +1052,10 @@ def _approve(body: ApproveIn):
         )
 
     # Verify the original proposal has not changed.
+    # Compare bytes: compare_digest raises on a str that is not ASCII.
     if not hmac.compare_digest(
-        body.diff_hash,
-        proposal["diff_hash"],
+        body.diff_hash.encode("utf-8"),
+        proposal["diff_hash"].encode("utf-8"),
     ):
         raise HTTPException(
             409,
