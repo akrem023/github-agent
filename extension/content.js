@@ -475,6 +475,20 @@
       min-height: 70px;
     }
 
+    .current-file {
+      background: #f6f8fa;
+      margin-top: 4px;
+    }
+
+    details.current {
+      margin: 8px 0;
+    }
+
+    details.current summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+
     .license-editor {
       min-height: 260px;
       max-height: 420px;
@@ -519,6 +533,7 @@
         color: #e6edf3;
       }
       .license-meta { border-color: #30363d; }
+      .current-file { background: #0d1117; }
     }
 
     a { color: #0969da; }
@@ -1132,10 +1147,52 @@
       isFileChange &&
       typeof proposal.file_content === "string"
     ) {
+      const filePath = proposal.file_path || "the proposed file";
+
+      // The file as it is now, read only, so the reviewer can see what the
+      // proposal keeps and what it adds.
+      if (
+        typeof proposal.current_content === "string" &&
+        proposal.current_content.length > 0
+      ) {
+        const currentView = el("textarea", {
+          cls: "editor current-file",
+          attrs: {
+            rows: "10",
+            readonly: "",
+            spellcheck: "false",
+            "aria-label": `Current ${filePath} content, read only`
+          }
+        });
+
+        currentView.value = proposal.current_content;
+
+        card.appendChild(
+          el("details", { cls: "current", attrs: { open: "" } }, [
+            el("summary", { text: `Current ${filePath} (read only)` }),
+            currentView
+          ])
+        );
+      } else if (proposal.current_content === "") {
+        card.appendChild(
+          el("p", {
+            cls: "muted",
+            text: `The current ${filePath} is empty.`
+          })
+        );
+      } else if (proposal.current_content === null) {
+        card.appendChild(
+          el("p", {
+            cls: "muted",
+            text: `${filePath} does not exist yet. Approving creates it.`
+          })
+        );
+      }
+
       card.appendChild(
         el("p", {
           cls: "muted",
-          text: `Review and edit ${proposal.file_path || "the proposed file"} before approving.`
+          text: `Review and edit ${filePath} before approving.`
         })
       );
 
