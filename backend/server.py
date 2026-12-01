@@ -18,6 +18,7 @@ load_dotenv()
 import hashlib
 import hmac
 import json
+import logging
 import os
 import threading
 import uuid
@@ -31,7 +32,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import tools
-from agent import run_agent
+from agent import RepositoryUnreadable, run_agent
+
+# uvicorn configures this logger, so the lines reach the console of the server.
+logger = logging.getLogger("uvicorn.error")
 
 API_TOKEN = os.environ.get("REPO_API_TOKEN", "").strip()
 
@@ -728,10 +732,17 @@ def analyze(body: AnalyzeIn):
     try:
         result = run_agent(repo)
 
-    except Exception as e:
+    except RepositoryUnreadable as e:
+        raise HTTPException(
+            404,
+            str(e),
+        )
+
+    except Exception:
+        logger.exception("Analysis failed for %s", repo)
         raise HTTPException(
             502,
-            f"Analysis failed: {type(e).__name__}: {e}",
+            "The analysis failed. See the backend log for details.",
         )
 
     if "error" in result:
@@ -864,10 +875,15 @@ def license_preview(body: LicensePreviewIn):
             year,
         )
 
-    except ValueError as exc:
+    except ValueError:
+        logger.exception(
+            "License template download failed (run %s, license %s)",
+            body.run_id,
+            body.license_key,
+        )
         raise HTTPException(
             502,
-            str(exc),
+            "Could not retrieve the official license text. Try again in a moment.",
         )
 
     if len(content) > 50000:
@@ -934,11 +950,16 @@ def _approve(body: ApproveIn):
     if not sandbox:
         try:
             currently_owned = tools.is_owned_repo(repo)
-        except Exception as exc:
+        except Exception:
+            logger.exception(
+                "Could not verify the GitHub account before approving %s (run %s)",
+                repo,
+                body.run_id,
+            )
             raise HTTPException(
                 503,
-                "Could not verify the authenticated GitHub account before approval. "
-                f"({type(exc).__name__})",
+                "Could not verify the GitHub account before approval. "
+                "Check the backend configuration.",
             )
 
         if currently_owned != owned:
@@ -1298,10 +1319,17 @@ def _approve(body: ApproveIn):
             str(exc),
         )
 
-    except Exception as exc:
+    except Exception:
+        logger.exception(
+            "GitHub operation failed for %s (run %s, proposal %s)",
+            repo,
+            body.run_id,
+            body.proposal_id,
+        )
         raise HTTPException(
             502,
-            f"GitHub operation failed: {type(exc).__name__}: {exc}",
+            "The GitHub operation failed and nothing was recorded. "
+            "See the backend log for details.",
         )
 
     # ---------------------------------------------------------
@@ -1456,10 +1484,16 @@ def _undo(body: UndoIn):
     except HTTPException:
         raise
 
-    except Exception as exc:
+    except Exception:
+        logger.exception(
+            "GitHub undo failed for %s (action %s)",
+            repo,
+            body.action_id,
+        )
         raise HTTPException(
             502,
-            f"GitHub undo failed: {type(exc).__name__}: {exc}",
+            "The undo failed and the action is still open. "
+            "See the backend log for details.",
         )
 
     action["undone"] = True

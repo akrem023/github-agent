@@ -235,6 +235,10 @@ class BudgetExceeded(Exception):
     pass
 
 
+class RepositoryUnreadable(RuntimeError):
+    """The repository could not be read (it does not exist, or it is private)."""
+
+
 # ---------- Analysis run ----------
 
 class Run:
@@ -494,7 +498,7 @@ class Run:
                 )
 
         if "get_repo_info" not in self.results:
-            raise RuntimeError(
+            raise RepositoryUnreadable(
                 "Could not read the repository (not found or private?)."
             )
 
