@@ -22,6 +22,12 @@ github.com page ──(content.js: button + panel)──► background.js ──
 
 The content script never calls the backend itself, because GitHub's page blocks cross-origin requests to localhost. The extension's service worker (`background.js`) makes the calls.
 
+## Architecture
+
+![R.E.P.O. agent architecture: you use the Chrome extension, which calls the FastAPI backend; inside it an agent with three read-only tools reads GitHub, its output becomes proposals, and an approval gate lets exactly one write through to the write target](docs/architecture.png)
+
+The diagram shows the agent inside the backend. The model has only three read-only tools (`get_repo_info`, `read_readme` and `read_dependencies`) and no write tool. The proposals come out of the analysis, you approve one, and the approval gate lets exactly that one write through. The Shield, the health score and the SQLite memory support the agent.
+
 ## What it can write
 
 What happens when you approve depends on whose repository it is.
