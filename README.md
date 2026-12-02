@@ -10,23 +10,14 @@ scripts/     Manual scripts that use real services (see scripts/manual/README.md
 
 ## How it works
 
-```
-github.com page ──(content.js: button + panel)──► background.js ──HTTP──► backend (FastAPI) ──► Groq (LLM)
-                                                                                 └──────────► GitHub API
-```
+![R.E.P.O. architecture: you use the Chrome extension, which calls the FastAPI backend. Inside it an agent with three read-only tools reads GitHub, its output becomes proposals, and an approval gate lets one approved write through to the write target.](docs/architecture.png)
 
 1. **Read.** The backend reads the repository through the GitHub API: its metadata, the README and the dependency files.
 2. **Explain.** A language model (through Groq) writes the summary and the license explanation. The health score is **not** computed by the model: it is six fixed checks (license, a README of at least 150 words, description, topics, a commit in the last 12 months, a contributing guide or issue template).
 3. **Propose.** Each failed check becomes one independent proposal: improve the README, add a license, add a description, add topics, add a contributing guide, or (for a repository with no recent commit) a recommendation that has no action.
 4. **Operate.** You review a proposal, edit it if you want, and approve it. The backend then performs exactly that one write.
 
-The content script never calls the backend itself, because GitHub's page blocks cross-origin requests to localhost. The extension's service worker (`background.js`) makes the calls.
-
-## Architecture
-
-![R.E.P.O. agent architecture: you use the Chrome extension, which calls the FastAPI backend; inside it an agent with three read-only tools reads GitHub, its output becomes proposals, and an approval gate lets exactly one write through to the write target](docs/architecture.png)
-
-The diagram shows the agent inside the backend. The model has only three read-only tools (`get_repo_info`, `read_readme` and `read_dependencies`) and no write tool. The proposals come out of the analysis, you approve one, and the approval gate lets exactly that one write through. The Shield, the health score and the SQLite memory support the agent.
+The model has only three read-only tools (`get_repo_info`, `read_readme` and `read_dependencies`) and no write tool. The Shield, the health score and the SQLite memory support the agent. The content script never calls the backend itself, because GitHub's page blocks cross-origin requests to localhost, so the extension's service worker (`background.js`) makes the calls.
 
 ## What it can write
 
