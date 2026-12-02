@@ -185,4 +185,4 @@ It runs in GitHub Actions on every pull request. The scripts in `scripts/manual/
 
 ## License
 
-This repository does not have a license yet. Until its owners choose one, others have no stated right to use or change the code.
+R.E.P.O. is released under the [MIT License](LICENSE).
